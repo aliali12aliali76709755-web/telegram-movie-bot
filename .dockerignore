@@ -4,9 +4,13 @@ __pycache__
 *.session
 *.session-journal
 *.db
+*.bak
 *.mp4
 *.pdf
 *.log
 *.json
+.env
 token.txt
+mongo_uri.txt
+bot_session_str.txt
 temp/

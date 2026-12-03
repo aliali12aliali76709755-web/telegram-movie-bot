@@ -35,7 +35,13 @@ ADMIN_IDS = {8625825633, 6641619062}
 ADMIN_STATES = {}  # admin_id: {'action': ..., 'data': ...}
 
 def is_admin(user_id: int) -> bool:
-    return user_id in ADMIN_IDS or user_id in admin_service.ADMIN_IDS
+    if user_id in ADMIN_IDS or user_id in admin_service.ADMIN_IDS:
+        return True
+    try:
+        import repository, security_service
+        return repository.get_user_role(int(user_id)) in security_service.ADMIN_PANEL_ROLES
+    except Exception:
+        return False
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 # 1. MAIN ADMIN PANEL VIEW

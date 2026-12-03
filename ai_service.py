@@ -15,6 +15,13 @@ _ADMIN_AI_SESSIONS = {}
 _ADMIN_AI_MODES = set()  # set of admin_ids currently in Admin Copilot mode
 
 MAX_SESSION_HISTORY = 10
+MAX_ACTIVE_SESSIONS = 500
+
+
+def _bound_sessions(session_dict: dict):
+    while len(session_dict) > MAX_ACTIVE_SESSIONS:
+        oldest_key = next(iter(session_dict))
+        session_dict.pop(oldest_key, None)
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 # AI BOOSTER & FEW-SHOT COGNITIVE PROMPTS (أسلوب راقٍ واحترافي مماثل لـ Claude و ChatGPT)
@@ -417,6 +424,7 @@ def chat_with_user_ai(user_id: int, user_input: str):
     if len(history) > MAX_SESSION_HISTORY * 2:
         history = history[-(MAX_SESSION_HISTORY * 2):]
         _USER_AI_SESSIONS[user_id] = history
+    _bound_sessions(_USER_AI_SESSIONS)
 
     response_text, err = call_ai_api(history, system_prompt=USER_AI_SYSTEM_PROMPT)
     if not response_text:

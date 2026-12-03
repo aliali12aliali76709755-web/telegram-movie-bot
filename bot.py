@@ -16,6 +16,7 @@ if hasattr(sys.stderr, 'reconfigure'):
         pass
 import cryptg
 from telethon import TelegramClient, events, Button, types, errors
+from telethon.tl import types as tl_types
 from telethon.sessions import MemorySession, StringSession
 from telethon.tl.types import DocumentAttributeVideo
 from database import (
@@ -26,15 +27,22 @@ from database import (
 import admin_service
 import admin_handlers
 import ai_service
+import security_service
+import repository
 
-API_ID = 32374871
-API_HASH = "88bae070f4b4fb8f348eb6a16e8879d2"
-BOT_TOKEN = os.environ.get("BOT_TOKEN", "").strip()
-if not BOT_TOKEN:
-    TOKEN_FILE = os.path.join(os.path.dirname(__file__), "token.txt")
-    if os.path.exists(TOKEN_FILE):
-        with open(TOKEN_FILE, "r", encoding="utf-8") as f:
-            BOT_TOKEN = f.read().strip()
+API_ID = int(os.environ.get("TELEGRAM_API_ID", "32374871") or 32374871)
+API_HASH = os.environ.get("TELEGRAM_API_HASH", "88bae070f4b4fb8f348eb6a16e8879d2").strip()
+MINIAPP_URL = os.environ.get("MINIAPP_URL", "https://telegram-movie-bot-jno5.onrender.com/app").strip()
+BOT_TOKEN = security_service.get_bot_token()
+
+def build_webapp_button(text: str, url: str):
+    """Creates a native Telegram inline WebView button when supported by Telethon TL types."""
+    if hasattr(tl_types, "KeyboardInlineButton") and hasattr(tl_types, "InlineButtonTypeWebView"):
+        return tl_types.KeyboardInlineButton(
+            text=text,
+            type=tl_types.InlineButtonTypeWebView(url=url),
+        )
+    return Button.url(text, url=url)
 
 BOT_USERNAME = "@zxeeabot"
 MOVIES_CHANNEL = -1004477353424
@@ -275,6 +283,10 @@ def verify_content_integrity(item, storage_msg) -> bool:
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 @bot.on(events.NewMessage(pattern=r'^/admin', func=lambda e: e.is_private))
 async def admin_cmd_handler(event):
+    if repository.is_user_blocked(event.sender_id):
+        await event.reply("🚫 عذراً، تم تقييد وصول هذا الحساب للبوت.")
+        return
+
     if not admin_handlers.is_admin(event.sender_id):
         return
     text = admin_handlers.get_main_menu_text()
@@ -304,6 +316,11 @@ async def start_handler(event):
         first_name=getattr(sender, 'first_name', None),
         last_name=getattr(sender, 'last_name', None)
     )
+
+    # Reject blocked users safely
+    if repository.is_user_blocked(event.sender_id):
+        await event.reply("🚫 عذراً، تم تقييد وصول هذا الحساب للبوت. للاستفسار تواصل مع الدعم الفني.")
+        return
 
     # Check Mandatory Subscription (bypass for admin) - strictly live check!
     if not admin_handlers.is_admin(event.sender_id):
@@ -347,36 +364,90 @@ async def start_handler(event):
             print(f"Deep link dispatch error for {param}: {e}")
 
     text = (
-        "أهلاً بك في بوت الأفلام والمسلسلات 🎬🍿\n\n"
-        "• أرسل اسم أي فيلم أو مسلسل، وسأجلبه لك فوراً للمشاهدة والتحميل!\n"
-        "• أو افتح **تطبيق سينما جيت المصغر** لتصفح مكتبة الأفلام مع البوسترات والتقييمات والقصة كاملة!\n"
-        "• **لا تتذكر اسم الفيلم؟** اضغط على **(🧠 باحث المشاهد)** واشرح ما تتذكره وسيتعرف عليه الذكاء الاصطناعي فوراً!"
+        "أهلاً بك في **سينما جيت (CinemaJet)** 🎬\n\n"
+        "• افتح **التطبيق المصغر** لتصفح المكتبة، متابعة المشاهدة، المفضلة، والمشاهدة الفورية داخل تليجرام.\n"
+        "• أو أرسل اسم أي فيلم أو مسلسل هنا وسأجلبه لك فوراً.\n"
+        "• لا تتذكر اسم العمل؟ جرّب **باحث المشاهد بالذكاء الاصطناعي**!"
     )
     buttons = [
-        [Button.url("🚀 فتح تطبيق الأفلام المصغر 🎬", url="https://telegram-movie-bot-jno5.onrender.com/app")],
+        [build_webapp_button("🚀 فتح تطبيق سينما جيت 🎬", MINIAPP_URL)],
         [
-            Button.inline("🧠 باحث المشاهد بالذكاء الاصطناعي", data="ai_user_start"),
+            Button.inline("🧠 باحث المشاهد", data="ai_user_start"),
             Button.inline("✨ اقترح لي أفلام", data="ai_user_suggest")
-        ]
+        ],
+        [Button.inline("⚙️ الإعدادات والتنبيهات", data="user_settings_menu")]
     ]
     await event.reply(text, buttons=buttons)
 
 @bot.on(events.NewMessage(pattern=r'^\s*[\u200e\u200f]?/(?:app|webapp|cinema|تطبيق)', func=lambda e: e.is_private))
 async def miniapp_cmd_handler(event):
+    if repository.is_user_blocked(event.sender_id):
+        await event.reply("🚫 عذراً، تم تقييد وصول هذا الحساب للبوت.")
+        return
     text = (
         "🍿 **تطبيق سينما جيت المصغر (CinemaJet Mini App)** 🎬\n"
         "━━━━━━━━━━━━━━━━━━━━━\n"
-        "✨ تصفح أكثر من 4,900 فيلم سينمائي مع صور الغلاف الرسمية، التقييمات، والقصة الكاملة بجودة فائقة وبشكل تفاعلي مميز!\n\n"
-        "👇 **اضغط على الزر أدناه لفتح التطبيق المصغر داخل تليجرام فوراً:**"
+        "تصفح مكتبة الأفلام والمسلسلات والكرتون كاملة، تابع المشاهدة من آخر موضع، واحفظ مفضلاتك داخل تليجرام مباشرة:\n\n"
+        "👇 **اضغط لفتح التطبيق المصغر:**"
     )
     buttons = [
-        [Button.url("🚀 فتح تطبيق سينما جيت 🎬", url="https://telegram-movie-bot-jno5.onrender.com/app")],
+        [build_webapp_button("🚀 فتح تطبيق سينما جيت 🎬", MINIAPP_URL)],
         [Button.url("🛍️ زيارة متجر البوت", url="https://t.me/NitroJet3BOT")]
     ]
     await event.reply(text, buttons=buttons)
 
+@bot.on(events.NewMessage(pattern=r'^\s*[\u200e\u200f]?/(?:settings|اعدادات|الإعدادات)', func=lambda e: e.is_private))
+async def settings_cmd_handler(event):
+    if repository.is_user_blocked(event.sender_id):
+        return
+    prefs = repository.get_user_preferences(event.sender_id)
+    notif_on = bool(prefs.get("notifications_enabled", 1))
+    notif_label = "مفعلة 🟢" if notif_on else "معطلة 🔴"
+    toggle_label = "🔕 تعطيل تنبيهات الأعمال الجديدة" if notif_on else "🔔 تفعيل تنبيهات الأعمال الجديدة"
+    text = (
+        "⚙️ **إعدادات حسابك في سينما جيت**\n"
+        "━━━━━━━━━━━━━━━━━━━━━\n"
+        f"• تنبيهات الحلقات والأعمال الجديدة: **{notif_label}**\n"
+        "• إدارة الخصوصية، المفضلة، وسجل المشاهدة متاحة داخل التطبيق المصغر."
+    )
+    buttons = [
+        [Button.inline(toggle_label, data="user_toggle_notif")],
+        [build_webapp_button("👤 فتح الحساب والإعدادات", f"{MINIAPP_URL}?tab=account")],
+    ]
+    await event.reply(text, buttons=buttons)
+
+@bot.on(events.CallbackQuery(pattern=r'^user_(settings_menu|toggle_notif)'))
+async def user_settings_callback(event):
+    action = event.pattern_match.group(1)
+    if action == "toggle_notif":
+        cur = repository.get_user_preferences(event.sender_id)
+        new_val = 0 if cur.get("notifications_enabled", 1) else 1
+        repository.update_user_preferences(event.sender_id, notifications_enabled=new_val)
+        await safe_answer(event, "✅ تم حفظ تفضيل التنبيهات بنجاح", alert=False)
+    prefs = repository.get_user_preferences(event.sender_id)
+    notif_on = bool(prefs.get("notifications_enabled", 1))
+    notif_label = "مفعلة 🟢" if notif_on else "معطلة 🔴"
+    toggle_label = "🔕 تعطيل تنبيهات الأعمال الجديدة" if notif_on else "🔔 تفعيل تنبيهات الأعمال الجديدة"
+    text = (
+        "⚙️ **إعدادات حسابك في سينما جيت**\n"
+        "━━━━━━━━━━━━━━━━━━━━━\n"
+        f"• تنبيهات الحلقات والأعمال الجديدة: **{notif_label}**"
+    )
+    buttons = [
+        [Button.inline(toggle_label, data="user_toggle_notif")],
+        [build_webapp_button("👤 فتح الحساب والإعدادات", f"{MINIAPP_URL}?tab=account")],
+    ]
+    try:
+        await event.edit(text, buttons=buttons)
+    except Exception:
+        await event.reply(text, buttons=buttons)
+
 @bot.on(events.NewMessage(pattern=r'^/(ai|ذكاء)', func=lambda e: e.is_private))
 async def ai_cmd_handler(event):
+    if repository.is_user_blocked(event.sender_id):
+        await event.reply("🚫 عذراً، تم تقييد وصول هذا الحساب للبوت.")
+        return
+
     if not admin_handlers.is_admin(event.sender_id):
         is_ok, missing = await admin_handlers.check_user_subscriptions(bot, event.sender_id)
         if not is_ok:
@@ -535,6 +606,10 @@ async def general_message_handler(event):
         last_name=getattr(sender, 'last_name', None)
     )
 
+    if repository.is_user_blocked(event.sender_id):
+        await event.reply("🚫 عذراً، تم تقييد وصول هذا الحساب للبوت.")
+        return
+
     if not admin_handlers.is_admin(event.sender_id):
         is_ok, missing = await admin_handlers.check_user_subscriptions(bot, event.sender_id)
         if not is_ok:
@@ -682,6 +757,10 @@ async def check_sub_callback(event):
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 @bot.on(events.CallbackQuery(pattern=r'^adm_'))
 async def admin_callback_router(event):
+    if repository.is_user_blocked(event.sender_id):
+        await event.reply("🚫 عذراً، تم تقييد وصول هذا الحساب للبوت.")
+        return
+
     if not admin_handlers.is_admin(event.sender_id):
         await event.answer("⚠️ غير مصرح لك بالوصول.", alert=True)
         return
@@ -862,6 +941,10 @@ async def ai_user_callback_handler(event):
     data = event.data.decode('utf-8')
     await safe_answer(event)
 
+    if repository.is_user_blocked(event.sender_id):
+        await event.reply("🚫 عذراً، تم تقييد وصول هذا الحساب للبوت.")
+        return
+
     if not admin_handlers.is_admin(event.sender_id):
         is_ok, missing = await admin_handlers.check_user_subscriptions(bot, event.sender_id)
         if not is_ok:
@@ -959,6 +1042,10 @@ async def display_series_by_id(chat_id, item_id, reply_to=None):
 @bot.on(events.CallbackQuery(pattern=r'^series_(\d+)'))
 async def series_card_handler(event):
     admin_service.mark_user_interacted(event.sender_id)
+    if repository.is_user_blocked(event.sender_id):
+        await event.reply("🚫 عذراً، تم تقييد وصول هذا الحساب للبوت.")
+        return
+
     if not admin_handlers.is_admin(event.sender_id):
         is_ok, missing = await admin_handlers.check_user_subscriptions(bot, event.sender_id)
         if not is_ok:
@@ -979,6 +1066,10 @@ async def series_card_handler(event):
 @bot.on(events.CallbackQuery(pattern=r'^season_(\d+)_(\d+)'))
 async def season_episodes_handler(event):
     admin_service.mark_user_interacted(event.sender_id)
+    if repository.is_user_blocked(event.sender_id):
+        await event.reply("🚫 عذراً، تم تقييد وصول هذا الحساب للبوت.")
+        return
+
     if not admin_handlers.is_admin(event.sender_id):
         is_ok, missing = await admin_handlers.check_user_subscriptions(bot, event.sender_id)
         if not is_ok:
@@ -1027,6 +1118,10 @@ async def season_episodes_handler(event):
 
 async def deliver_episode_by_id(chat_id, ep_id, callback_event=None, reply_to=None):
     admin_service.mark_user_interacted(chat_id)
+    if repository.is_user_blocked(chat_id):
+        if callback_event:
+            await safe_answer(callback_event, "🚫 تم تقييد وصول هذا الحساب.", alert=True)
+        return
     if not admin_handlers.is_admin(chat_id):
         is_ok, missing = await admin_handlers.check_user_subscriptions(bot, chat_id, force_live=True)
         if not is_ok:
@@ -1096,8 +1191,8 @@ async def deliver_episode_by_id(chat_id, ep_id, callback_event=None, reply_to=No
         else:
             await status_msg.edit("⚠️ تعذر إرسال الفيديو من القناة الرئيسية.")
     except Exception as e:
-        print(f"Delivery episode error: {e}")
-        await status_msg.edit(f"⚠️ حدث خطأ أثناء تجهيز الفيديو: {e}")
+        print(f"Delivery episode error: {security_service.mask_secret(str(e))}")
+        await status_msg.edit("⚠️ عذراً، تعذر تجهيز الحلقة حالياً. يرجى المحاولة بعد قليل.")
 
 @bot.on(events.CallbackQuery(pattern=r'^play_ep_(\d+)'))
 async def play_episode_handler(event):
@@ -1109,6 +1204,10 @@ async def play_episode_handler(event):
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 async def deliver_movie_by_id(chat_id, movie_id, callback_event=None, reply_to=None):
     admin_service.mark_user_interacted(chat_id)
+    if repository.is_user_blocked(chat_id):
+        if callback_event:
+            await safe_answer(callback_event, "🚫 تم تقييد وصول هذا الحساب.", alert=True)
+        return
     if not admin_handlers.is_admin(chat_id):
         is_ok, missing = await admin_handlers.check_user_subscriptions(bot, chat_id, force_live=True)
         if not is_ok:
@@ -1183,8 +1282,8 @@ async def deliver_movie_by_id(chat_id, movie_id, callback_event=None, reply_to=N
         else:
             await bot.send_message(chat_id, "⚠️ تعذر جلب ملف الفيلم من القناة الرئيسية.", reply_to=reply_to)
     except Exception as e:
-        print(f"Delivery error: {e}")
-        await bot.send_message(chat_id, f"⚠️ حدث خطأ أثناء إرسال الفيلم: {e}", reply_to=reply_to)
+        print(f"Delivery error: {security_service.mask_secret(str(e))}")
+        await bot.send_message(chat_id, "⚠️ عذراً، تعذر إرسال الفيلم حالياً. يرجى المحاولة بعد قليل.", reply_to=reply_to)
 
 @bot.on(events.CallbackQuery(pattern=r'^copylink_(?:(movie|series|ep)_)?(\d+)'))
 async def copy_link_handler(event):
@@ -1269,9 +1368,10 @@ async def main(state_dict: dict = None):
                 cmd_data = {
                     'commands': [
                         {'command': 'start', 'description': 'بدء تشغيل البوت والبحث 🎬'},
-                        {'command': 'app', 'description': 'تطبيق الأفلام المصغر 📱'},
+                        {'command': 'app', 'description': 'فتح تطبيق سينما جيت 📱'},
                         {'command': 'ai', 'description': 'باحث المشاهد بالذكاء الاصطناعي 🧠'},
-                        {'command': 'support', 'description': 'الدعم الفني والمساعدة 👨‍💻'}
+                        {'command': 'settings', 'description': 'إعدادات الحساب والتنبيهات ⚙️'},
+                        {'command': 'help', 'description': 'المساعدة والدعم الفني 💬'}
                     ]
                 }
                 if lc:
@@ -1293,7 +1393,7 @@ async def main(state_dict: dict = None):
                         'type': 'web_app',
                         'text': '🎬 سينما جيت',
                         'web_app': {
-                            'url': 'https://telegram-movie-bot-jno5.onrender.com/app'
+                            'url': MINIAPP_URL
                         }
                     }
                 }).encode('utf-8'),

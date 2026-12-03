@@ -3,10 +3,12 @@
 *.session
 *.session-journal
 *.db
-auth_data_*.json
+*.bak
+auth_data*.json
 auth_hash_*.txt
 token.txt
 mongo_uri.txt
+bot_session_str.txt
 
 # Python cache
 __pycache__/

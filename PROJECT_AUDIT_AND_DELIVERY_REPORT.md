@@ -1,0 +1,185 @@
+# تقرير التدقيق الهندسي وإعادة البناء والتسليم — CinemaJet (`telegram_movie_bot`)
+
+> **الفرع الحالي:** `audit-rebuild-v2` (مبني على Commit `38fc537` في `main`)
+> **حالة البيئة الاختبارية:** جميع الاختبارات المحلية للـ Unit و HTTP API و RBAC و Playwright Browser E2E نُفذت واجتازت 100% محلياً على SQLite مع خادم `127.0.0.1`؛ بينما تعذر الاتصال المباشر بالخدمات الخارجية (MongoDB Atlas و Telegram API و TMDB و Render HTTPS) من بيئة الـ Sandbox بسبب قيود الشبكة المحلية (`WinError 10013`).
+
+---
+
+## 1. ملخص حالة المشروع قبل الإصلاح
+
+قبل بدء التدقيق وإعادة البناء، كان المشروع يعمل ببنية هجينة تجمع بين بوت تليجرام (`Telethon`) وخادم ويب مدمج (`ThreadingHTTPServer` على `BaseHTTPRequestHandler`) وواجهة `Telegram Mini App` داخل ملف ضخم واحد (`webapp/index.html`). وبفحص الشيفرة وقاعدة البيانات والعمليات تبيّن وجود ثغرات أمنية حرجة ومشكلات بنيوية وأخطاء وظيفية مؤثرة على تجربة المستخدم:
+
+- **ثغرات أمنية ومكشوفية أسرار:** وجود نقطة نهاية `/logs?key=6641619062` بمفتاح ثابت، وغياب التحقق الخادمي من توقيع `Telegram.WebApp.initData` (اعتماد الثقة بالمعرّف من الواجهة أو الكوكيز فقط)، وغياب نظام الصلاحيات (`RBAC`) وتحديد المعدل (`Rate Limiting`)، مع تفعيل CORS المفتوح (`*`)، ووجود مفاتيح `Render API` و `TMDB` مضمّنة في سكريبتات مساعدة داخل المستودع.
+- **عيوب قاعدة البيانات:** دالة `database.get_mongo_db()` كانت تطلق استثناءً بدلاً من السقوط الآمن إلى `SQLite` عند فشل الاتصال بـ MongoDB، كما خلا جدول `mandatory_channels` في SQLite من عمود `is_active`، ووجدت استعلامات `N+1` بطيئة في جلب المسلسلات (`get_miniapp_series`) مع غياب الفهارس المركّبة (`Composite Indexes`)، وتعبئة قيم افتراضية وهمية (`8.6` / `2023`) عند غياب البيانات.
+- **أعطال الواجهة (`Mini App`):** خطأ صريح يرسل `type: all` عند اختيار تبويب الكرتون (`cartoons`) فتظهر الأفلام بدلاً من الأنيميشن، ووجود بيانات طاقم تمثيل ومخرجين وهمية (`CAST_AVATAR_POOL` / `Christopher Nolan`)، وثغرات `XSS` عبر حقن النصوص غير المعقمة داخل `innerHTML`، وانعكاس اتجاه شريط التقديم (Scrubber) داخل مستند `RTL`، وغياب حماية سباق الطلبات (`Race Conditions`) في استكشاف الكتالوج، وعدم وجود شاشات حقيقية للمكتبة وسجل المشاهدة وإدارة المحتوى والمستخدمين.
+- **أعطال الشبكة والخادم المدمج (`main.py`):** عمل `HealthHandler` ببروتوكول `HTTP/1.0` مع كتابة استجابات تفوق 64 كيلوبايت دفعة واحدة دون ضغط `gzip` أو ترويسة `Content-Length` موحدة أو مهلة `request_queue_size` كافية، ما كان يسبب انقطاعات TCP / RST على المتصفحات عند تحميل الحزم المتزامنة.
+
+---
+
+## 2. التقنيات والبنية التي اكتُشفت
+
+| الطبقة | التقنيات والأدوات الفعلية المكتشفة |
+| :--- | :--- |
+| **اللغة وبيئة التشغيل** | Python 3 (مختبر محلياً على Python 3.14 Windows)، `Dockerfile` للحاويات، منفذ افتراضي `10000`. |
+| **تكامل تليجرام** | مكتبة `Telethon` (`1.45.0`) باستخدام `telethon.tl.types.KeyboardInlineButton` و `InlineButtonTypeWebView` لفتح الـ Mini App داخل تليجرام، وبث الفيديو مباشر عبر MTProto channels/peers (`get_channel_peers_for_item`). |
+| **خادم الويب والبث** | `http.server.ThreadingHTTPServer` (`StreamingHTTPServer`) + `BaseHTTPRequestHandler` (`HealthHandler`) يدعم `HTTP Range` (`206 Partial Content` / `416`) مع Prefetch Queue لبث الفيديو. |
+| **قواعد البيانات** | قاعدة مزدوجة: `MongoDB Atlas` (عند توفر `MONGO_URI` وشبكة) مع تراجع إلى `SQLite` المحلي (`movies.db` بحجم ~24.9 MB يحتوي `36,819` عنصر وسائط، `15,664` فيلم، `1,640` مسلسل، `36,360` منقول، و`3,037` مستخدم). |
+| **الواجهة الأمامية** | HTML5 RTL (`dir="rtl"`) + Tailwind CSS (مع fallback CSS محلي في `webapp/styles.css`) + Lucide Icons + Vanilla ES6+ (`webapp/app.js`) متصلة بـ `window.Telegram.WebApp`. |
+| **الذكاء الاصطناعي والإثراء** | `ai_service.py` (تكامل Google Gemini لوضع المساعد والمشرف) و `metadata_enricher.py` (إثراء TMDB/Wikipedia عبر متغيرات البيئة). |
+| **الاختبارات** | حزم تحقق Python (`unittest`/assertions) + `Playwright` Chromium Headless E2E. |
+
+---
+
+## 3. الأخطاء التي وُجدت وأسبابها
+
+1. **ظهور أفلام بدلاً من الكرتون والأنيميشن (`webapp/index.html` سابقاً):** الواجهة كانت تستبدل `type: state.contentType === 'cartoons' ? 'all' : ...`، مما يلغي فلتر الكرتون.
+2. **اختلاق بيانات وصفية غير حقيقية:** وجود مصفوفات صور وممثلين ثابتة (`CAST_AVATAR_POOL`) ومخرج افتراضي وتقييمات ثابتة (`8.6` و `2023`) عندما تكون الحقول فارغة في القاعدة.
+3. **فشل السقوط الآمن لـ `SQLite` (`database.py`):** `get_mongo_db()` كانت ترفع الاستثناء أو تظل تعيد محاولة الاتصال المتعطلة في كل طلب، مما يعطّل جميع واجهات API عند عدم توفر MongoDB.
+4. **نقص الأعمدة والفهارس (`database.py`):** غياب `is_active` في `mandatory_channels`، وغياب أعمدة `status`, `age_rating`, `language`, `channel_id`, `is_cartoon`, `director`, `cast_json`, `english_description`, `updated_at` في جدول `media_items`، إضافة إلى استعلامات `N+1` و`OR status IS NULL` التي كانت تبطئ الاستعلامات.
+5. **أعطال بث HTTP والتزامن (`main.py`):**
+   - `BaseHTTPRequestHandler` الافتراضي يعمل بـ `HTTP/1.0` مع `request_queue_size = 5` و `wbufsize = 0`؛ عند إرسال >64KB من البيانات (مثل `app.js` بحجم ~69KB أو استجابات `/api/movies` الكبيرة) أو إطلاق 7 طلبات متزامنة من المتصفح كانت تحصل انقطاعات `ERR_CONNECTION_RESET` أو تعليق قراءة الجسم.
+   - عدم تصريف أجسام طلبات `POST/PUT` غير المقروءة عند الرد المبكر بـ `401/403/429` كان يسبب TCP RST قبل استلام المتصفح للـ JSON.
+6. **عكس اتجاه شريط الفيديو في RTL:** عنصر `<input type="range">` كان يرث `dir="rtl"` من المستند، مما يعكس حركة التقديم والتأخير مقارنة بتدفق الوقت الفعلي للفيديو.
+7. **سباقات الواجهة (`Race Conditions`):** النقر السريع بين الفلاتر في الاستكشاف كان يسمح باستجابات قديمة بالكتابة فوق النتائج الأحدث، كما كان تعطل CDN Tailwind يوقف تنفيذ `tailwind.config` بخطأ `ReferenceError`.
+8. **تسرب رسائل الخطأ الداخلية وفتح جلسات غير مقيدة:** تمرير `{e}` للمستخدم في `bot.py` ونمو غير محدود لذاكرة جلسات `_USER_AI_SESSIONS` في `ai_service.py`.
+
+---
+
+## 4. الإصلاحات التي نُفذت والملفات التي تغيّرت
+
+### ملفات جديدة مضافة
+- **[security_service.py](file:///C:/Users/arab1/.gemini/antigravity/scratch/telegram_movie_bot/security_service.py):** مصفوفة صلاحيات RBAC (`owner`, `admin`, `content_manager`, `moderator`, `support`, `user`)، التحقق الخادمي من توقيع Telegram `initData` عبر `HMAC-SHA256` مع فحص `auth_date` لمنع Replay Attacks، إصدار والتحقق من رموز الجلسات ورموز البث المقيّدة بنطاق الوقت والمعرّف، محدد المعدل `SlidingWindowRateLimiter`، فحص الروابط لمنع SSRF (`is_safe_external_url`)، وتنقيح الأسرار (`mask_secret`).
+- **[repository.py](file:///C:/Users/arab1/.gemini/antigravity/scratch/telegram_movie_bot/repository.py):** طبقة الوصول الموحدة لـ MongoDB و SQLite الخاصة بحالة المستخدمين (حظر، أدوار، إبطال الجلسات، حذف كافة البيانات وفق الخصوصية)، المفضلة وقائمة المشاهدة، موضع التوقف وسجل المشاهدة، الإشعارات، سجل التدقيق (`audit_logs`)، وإدارة المحتوى (`CRUD` مع حارس حذف الأعمال المرتبطة بسجل مشاهدة `HAS_WATCH_DATA`).
+- **[webapp/styles.css](file:///C:/Users/arab1/.gemini/antigravity/scratch/telegram_movie_bot/webapp/styles.css) و [webapp/app.js](file:///C:/Users/arab1/.gemini/antigravity/scratch/telegram_movie_bot/webapp/app.js):** فصل كامل للتنسيقات والمنطق، تصميم تحريري مظلم RTL متناسق، دعم CSS احتياطي عند تعذر الـ CDN، شريط مشغل `dir="ltr"`، هروب HTML الآمن (`escapeHtml` + `safeUrl`)، وإلغاء الطلبات السابقة عبر `AbortController` + `reqSeq`.
+- **[.env.example](file:///C:/Users/arab1/.gemini/antigravity/scratch/telegram_movie_bot/.env.example):** قالب متغيرات البيئة بالأسماء فقط دون أسرار.
+- **[tests_verification/verify_platform_v2.py](file:///C:/Users/arab1/.gemini/antigravity/scratch/telegram_movie_bot/tests_verification/verify_platform_v2.py) و [tests_verification/verify_browser_e2e.py](file:///C:/Users/arab1/.gemini/antigravity/scratch/telegram_movie_bot/tests_verification/verify_browser_e2e.py):** حزمتا اختبارات شاملة للوحدات، الأمان، RBAC، وتجربة المتصفح الكاملة.
+
+### ملفات محدّثة
+- **[main.py](file:///C:/Users/arab1/.gemini/antigravity/scratch/telegram_movie_bot/main.py):** ترقية `HealthHandler` إلى `HTTP/1.1`، `wbufsize=65536`، `request_queue_size=128`، كتابة مقسمة `_write_body_chunked` وضغط `gzip` الاختياري، ترويسات الأمان (`CSP` لـ `web.telegram.org`، `X-Content-Type-Options: nosniff`، `Referrer-Policy`، `Permissions-Policy`)، CORS مقيد للأصل المسموح، منع Path Traversal في `/static/*`، إزالة مفتاح `/logs` الثابت واستبداله بصلاحية `audit.read`، وإضافة مسارات `/api/auth/*`, `/api/user/*`, `/api/media/<id>/stream-url`, `/api/media/<id>/similar`, `/api/years`, و `/api/admin/*`.
+- **[database.py](file:///C:/Users/arab1/.gemini/antigravity/scratch/telegram_movie_bot/database.py):** مهلة تهدئة `60` ثانية لفشل MongoDB + دعم `FORCE_SQLITE=1`، ترقيات الجداول والفهارس المركبة، إزالة N+1 من `get_miniapp_series`، دعم فلاتر الكرتون والسنة واللغة والحالة، وإزالة كافة البدائل الوهمية.
+- **[bot.py](file:///C:/Users/arab1/.gemini/antigravity/scratch/telegram_movie_bot/bot.py) و [admin_handlers.py](file:///C:/Users/arab1/.gemini/antigravity/scratch/telegram_movie_bot/admin_handlers.py):** أزرار WebView أصلية عبر `KeyboardInlineButton` و `InlineButtonTypeWebView`، فرض منع المحظورين عبر `repository.is_user_blocked()`، إضافة أمر `/settings` وتبديل الإشعارات، دمج `is_admin()` مع أدوار RBAC، وإزالة كشف نصوص الاستثناءات الداخلية للمستخدم.
+- **[ai_service.py](file:///C:/Users/arab1/.gemini/antigravity/scratch/telegram_movie_bot/ai_service.py):** وضع حد أقصى `_USER_AI_SESSIONS` (`MAX_ACTIVE_SESSIONS = 500`).
+- **[webapp/index.html](file:///C:/Users/arab1/.gemini/antigravity/scratch/telegram_movie_bot/webapp/index.html):** إعادة بناء كاملة لهيكل الأقسام (الرئيسية، الاستكشاف والبحث، مكتبتي، حسابي، لوحة الإدارة، والمشغل)، وحماية `if (window.tailwind)` لمنع التعطل بدون شبكة.
+- **[.gitignore](file:///C:/Users/arab1/.gemini/antigravity/scratch/telegram_movie_bot/.gitignore)، [.dockerignore](file:///C:/Users/arab1/.gemini/antigravity/scratch/telegram_movie_bot/.dockerignore)، و [metadata_enricher.py](file:///C:/Users/arab1/.gemini/antigravity/scratch/telegram_movie_bot/metadata_enricher.py) و [check_render.py](file:///C:/Users/arab1/.gemini/antigravity/scratch/telegram_movie_bot/check_render.py) و [poll_deploy.py](file:///C:/Users/arab1/.gemini/antigravity/scratch/telegram_movie_bot/poll_deploy.py) و [test_dual_client.py](file:///C:/Users/arab1/.gemini/antigravity/scratch/telegram_movie_bot/test_dual_client.py):** إزالة الأسرار الصلبة وتوجيهها لمتغيرات البيئة واستثناء الجلسات وقواعد البيانات من التتبع والحاويات.
+
+---
+
+## 5. الوظائف التي أصبحت تعمل وكيف تم التحقق منها
+
+- **المصادقة والهوية عبر تليجرام:** التحقق من `initData` عبر `POST /api/auth/telegram` وإصدار جلسات موقعة + كوكي `HttpOnly` + `/api/auth/me` + `/api/auth/logout` (تم التحقق باختبارات Unit و HTTP Integration و Playwright).
+- **تصفح الكتالوج والفلاتر (أفلام، مسلسلات، كرتون، تصنيف، سنة، بحث، ترتيب):** تعمل على 36,819 عنصراً في SQLite مع حماية ضد SQL Injection وقيود الصفحات والحدود (تم التحقق عبر API و Playwright Explore/Cartoons).
+- **بطاقة التفاصيل والمشغل المدمج وحفظ التقدم:** جلب تفاصيل العمل، الأعمال المشابهة، الحلقات والمواسم، توليد رابط البث المصادق `/api/media/<id>/stream-url` وفتح `#modalPlayerWrapper` بشريط `LTR` وحفظ الموضع `/api/user/progress` واستئناف المشاهدة (تم التحقق من API و DOM المشغل عبر Playwright؛ أما بث الفيديو الفعلي فمعتمد على MTProto غير المتاح بدون شبكة).
+- **المكتبة الشخصية والخصوصية:** المفضلة، قائمة المشاهدة، متابعة المشاهدة، السجل ومسح السجل، إعدادات الإشعارات، سياسة الخصوصية، وحذف جميع بيانات المستخدم (`DELETE /api/user/account-data`) مع إبطال الجلسة (تم التحقق باختبارات IDOR و Playwright).
+- **لوحة الإدارة المبنية على RBAC:** الإحصاءات، إدارة المحتوى (إنشاء/تعديل/نشر/مسودة/حذف مع حماية الأعمال المشاهدة)، إدارة المستخدمين (أدوار/حظر)، إدارة القنوات، نشر الإشعارات، وسجل التدقيق (تم التحقق باختبارات الصلاحيات و Playwright Owner View).
+- **تجربة البوت وحالة المعاينة خارج تليجرام:** بناء أزرار WebView الأصلية وعرض شريط التنبيه اللطيف عند فتح `/app` من متصفح خارجي (تم التحقق عبر Unit و Playwright Guest Context).
+
+---
+
+## 6. الوظائف التي ما زالت غير مكتملة وسبب ذلك
+
+1. **الاختبار الحي لبث الفيديو MTProto عبر Telethon والملصقات/الصور الخارجية (TMDB / Telegram CDN):** تعذر اختباره فعلياً في بيئة الاختبار بسبب حظر الشبكة الصادرة (`WinError 10013`) وعدم تشغيل البوت بتوكن إنتاجي داخل الـ Sandbox. التوافق البرمجي لـ `parse_byte_range` و `_DOC_METADATA_CACHE` و `/api/media/<id>/stream-url` تم التحقق منه محلياً.
+2. **التشغيل والاختبار الحي على MongoDB Atlas و Render Production URL:** تم فحص مسار SQLite محلياً بالكامل؛ أما استعلامات MongoDB Atlas الحية والنشر الفعلي على `Render` فيتطلبان تشغيلاً في البيئة الإنتاجية بالشبكة المفتوحة.
+3. **التعرف الآلي على الجلسات التليجرامية السابقة / سحب القنوات الحية:** خارج نطاق الواجهة الجديدة ويعتمد على توفّر مفاتيح الجلسات الحية والشبكة.
+
+---
+
+## 7. نتائج اختبارات Unit / Integration / E2E / Build
+
+نُفذت جميع الأوامر التالية بعد آخر تعديل على الكود بتاريخ 2026-12-04 وانتهت بحالة خروج `0`:
+
+- **فحص التجميع الثابت (`Build / Syntax`):**
+  - `python -m py_compile` على `main.py`, `bot.py`, `database.py`, `repository.py`, `security_service.py`, `admin_service.py`, `admin_handlers.py`, `ai_service.py`, `metadata_enricher.py`, `check_render.py`, `poll_deploy.py`, `test_dual_client.py` وملفات `tests_verification`: **اجتاز بدون أخطاء**.
+  - `node --check webapp\app.js`: **اجتاز (`NODE_CHECK=0`)**.
+- **اختبار أنبوب البث ([verify_streamer_pipeline.py](file:///C:/Users/arab1/.gemini/antigravity/scratch/telegram_movie_bot/tests_verification/verify_streamer_pipeline.py)):**
+  - محلل `RFC 7233 Byte-Range` (7 حالات)، ذاكرة التخزين المؤقت للملفات، خصائص `StreamingHTTPServer` (`daemon_threads=True`)، وتزامن 2,000 عملية قراءة/كتابة عبر 20 خيطاً (`0.012s`, `0` أخطاء): **اجتاز 100%**.
+- **اختبارات المنصة والأمان والـ RBAC ([verify_platform_v2.py](file:///C:/Users/arab1/.gemini/antigravity/scratch/telegram_movie_bot/tests_verification/verify_platform_v2.py)):**
+  - Unit: توقيع `initData` (نجاح/كشف التلاعب/انتهاء الصلاحية)، رموز الجلسات والبث، فلتر SSRF وتنقيح الأسرار، بناء أزرار Telegram WebView.
+  - Integration / Security / RBAC: ترويسات CSP و HTML، منع Path Traversal في `/static/`، إغلاق `/logs?key=...` القديم (`401`)، فحص الجلسات، SQLi والفلاتر (`cartoons`, `series`, `similar`)، عزل البيانات بين المستخدمين (`IDOR`)، حذف بيانات المستخدم وإبطال الجلسة، فرض RBAC ومراحل `draft/published` وقفل المحظورين وحارس حذف المحتوى المرتبط بسجل المشاهدة، واختبار `429` للـ Rate Limiter.
+  - Frontend Sanity: تحقق `dir="rtl"` وغياب الأسرار أو البيانات الوهمية ووجود `escapeHtml`: **اجتاز 100%** (على نسخة معزولة من SQLite وبشبكة محلية).
+- **اختبارات المتصفح الفعلية Playwright ([verify_browser_e2e.py](file:///C:/Users/arab1/.gemini/antigravity/scratch/telegram_movie_bot/tests_verification/verify_browser_e2e.py)):**
+  - عرض الموبايل `375x812` RTL دون تمرير أفقي، فتح نافذة التفاصيل `#30375`، تبديل المفضلة، التحقق من ظهور `#modalPlayerWrapper` ورابط `/api/stream/`، فحص تبويب الاستكشاف وفلتر الكرتون، ظهور العنصر في مكتبتي، فتح لوحة الإدارة بصلاحية `owner`، عرض سطح المكتب `1280x800` دون تمرير أفقي، فحص شريط التنبيه خارج تليجرام، مع `0` أخطاء JS و `0` فشل API محلي >= 400 (تم حظر الروابط الخارجية `https://**/*` في الاختبار لعدم توفر إنترنت بالبيئة، واستثناء طلبات البث الفيديو `/api/stream/` من عداد الأخطاء لأن Telethon غير متصل).
+
+---
+
+## 8. نتائج التدقيق الأمني، مع تصنيف الخطورة
+
+| الثغرة / الخطر المكتشف قبل الإصلاح | التصنيف | حالة المعالجة |
+| :--- | :---: | :--- |
+| نقطة `/logs?key=6641619062` بمفتاح ثابت وكشف نصوص السجلات/الأسرار | **حرج (Critical)** | **تمت المعالجة:** أزيل المفتاح الثابت وفُرضت صلاحية `audit.read` عبر جلسة موثقة مع Redaction للأسرار. |
+| غياب التحقق الخادمي من توقيع `Telegram initData` وتمرير الهوية من العميل | **حرج (Critical)** | **تمت المعالجة:** فرض `HMAC-SHA256` مع `WebAppData` وفحص `auth_date` وإصدار جلسات ورموز بث موقعة. |
+| أسرار ومفاتيح API مضمّنة داخل سكريبتات المشروع (`Render` / `TMDB`) | **حرج (Critical)** | **تمت المعالجة:** سُحبت جميع المفاتيح لمتغيرات البيئة وأضيفت ملفات الأسرار إلى `.gitignore` و `.dockerignore` (يجب تدوير المفاتيح السابقة فوراً في الإنتاج). |
+| ثغرات `XSS` في الواجهة عبر حقن بيانات غير معقمة في `innerHTML` | **عالي (High)** | **تمت المعالجة:** تطبيق `escapeHtml()` و `safeUrl()` وفصل ربط الأحداث المندوب (`addEventListener`) بدلاً من inline handlers. |
+| غياب صلاحيات `RBAC` وخطر `IDOR` في المسارات الشخصية والإدارية | **عالي (High)** | **تمت المعالجة:** تقييد جميع مسارات `/api/user/*` بـ `uid` الجلسة ومسارات `/api/admin/*` بصلاحيات `RBAC` + فحص حالة الحظر. |
+| غياب `Rate Limiting` على المصادقة والبحث والبث | **متوسط (Medium)** | **تمت المعالجة:** إضافة `SlidingWindowRateLimiter` وإعادة `429` عند التجاوز. |
+| ترويسات `CORS` المفتوحة `*` وإمكانية تضمين الإطار أو استغلال `SSRF` في روابط البوستر | **متوسط (Medium)** | **تمت المعالجة:** حصر `CORS` في الأصول المسموحة وتطبيق `CSP frame-ancestors` و `is_safe_external_url()` وتأمين `/static/*` ضد Traversal. |
+| تسرب تفاصيل استثناءات بايثون للمستخدمين النهائيين وتضخم ذاكرة الجلسات | **منخفض (Low)** | **تمت المعالجة:** استبدال رسائل الخطأ برسائل عربية عامة آمنة وتقييد `_USER_AI_SESSIONS`. |
+
+---
+
+## 9. حالة قاعدة البيانات والـ Migrations وخطة التراجع
+
+- **الإحصاءات الحالية في `movies.db`:** `36,819` سجل في `media_items` (`15,664` فيلم، `1,640` مسلسل، `36,360` منقول)، و `3,037` مستخدم في `bot_users`.
+- **الترقيات المطبقة بأمان (`init_db()`):**
+  - إضافة أعمدة متوافقة عكسياً في `media_items`: `status` (الافتراضي `'published'`)، `age_rating`، `language`، `channel_id`، `is_cartoon`، `director`، `cast_json`، `english_description`، `updated_at`.
+  - إضافة `is_active` في `mandatory_channels`.
+  - إنشاء فهارس تغطية مركّبة في SQLite (`idx_media_pub_trans_rat`, `idx_media_pub_rat`, `idx_media_pub_yr`, `idx_media_pub_id`) وفهارس مناظرة في MongoDB.
+  - إنشاء الجداول الجديدة: `user_preferences`, `user_library`, `watch_progress`, `watch_history`, `notifications`, `admin_roles`, `audit_logs`, `revoked_sessions`.
+- **خطة التراجع (Rollback):**
+  - الشيفرة: العودة إلى Commit الأساس `38fc537` على فرع `main` عبر `git checkout main`.
+  - قاعدة البيانات: إيقاف الخدمة واستبدال `movies.db` من النسخة الاحتياطية الآمنة المحفوظة قبل أي تعديل في `C:\Users\arab1\.gemini\antigravity\scratch\telegram_movie_bot_backups\backup_20261204_015025\movies.db.bak` (`24,969,216` بايت).
+
+---
+
+## 10. المتغيرات البيئية المطلوبة بأسمائها فقط (دون قيم أسرار)
+
+- **أساسيات البوت والـ MTProto:** `BOT_TOKEN`, `TELEGRAM_API_ID`, `TELEGRAM_API_HASH`
+- **قاعدة البيانات:** `MONGO_URI`, `FORCE_SQLITE` (اختياري للتشغيل المحلي القسري على SQLite)
+- **الأمان والصلاحيات:** `SESSION_SECRET`, `OWNER_IDS`, `ADMIN_IDS`
+- **التكاملات الاختيارية والذكاء الاصطناعي:** `TMDB_API_KEY`, `TMDB_API_KEYS`, `GEMINI_API_KEY`, `AI_API_KEY`
+- **إعدادات التطبيق والنشر:** `PORT`, `MINIAPP_URL`, `ALLOWED_ORIGIN`, `RENDER_EXTERNAL_URL`, `STORE_BOT_USERNAME`, `SUPPORT_USERNAME`
+- **أدوات النشر الاختيارية (CLI فقط):** `RENDER_API_KEY`, `RENDER_SERVICE_ID`
+
+---
+
+## 11. طريقة تشغيل البوت والـ Mini App محلياً
+
+1. انسخ ملف `.env.example` إلى `.env` أو عيّن المتغيرات في الجلسة (`BOT_TOKEN`, `SESSION_SECRET`, `OWNER_IDS` على الأقل).
+2. ثبّت المتطلبات: `pip install -r requirements.txt` (وتشمل `telethon`, `pymongo`, `dnspython`, `certifi`).
+3. لتجربة Mini App محلياً على `SQLite` بدون MongoDB:
+   - عيّن `FORCE_SQLITE=1` و `PORT=10000` و `BOT_TOKEN=<token>` و `SESSION_SECRET=<secret>`
+   - شغّل `python main.py` ثم افتح `http://127.0.0.1:10000/app` (داخل متصفح عادي سيظهر وضع المعاينة الآمن، وداخل Telegram WebApp سيفتح التوثيق الكامل).
+4. لتشغيل اختبارات التحقق المحلية:
+   - `python tests_verification/verify_platform_v2.py`
+   - `python tests_verification/verify_browser_e2e.py`
+   - `python tests_verification/verify_streamer_pipeline.py`
+
+---
+
+## 12. طريقة نشر المشروع وتشغيله في الإنتاج
+
+1. تأكد من رفع التغييرات المطلوبة من فرع `audit-rebuild-v2` (بعد مراجعتك ودمجها مع `main` حسب رغبتك).
+2. في لوحة تحكم Render (أو بيئة Docker باستخدام `Dockerfile` الموجود)، اضبط جميع المتغيرات البيئية المذكورة في القسم (10)، خاصة:
+   - `BOT_TOKEN` و `TELEGRAM_API_ID` و `TELEGRAM_API_HASH`
+   - `MONGO_URI`
+   - `SESSION_SECRET` (سلسلة عشوائية طويلة من 32+ خانة، لا تتركه فارغاً في الإنتاج وإلا سيُشتق أو يتغير)
+   - `OWNER_IDS` و `MINIAPP_URL` و `ALLOWED_ORIGIN` و `RENDER_EXTERNAL_URL` على النطاق العام الفعلي.
+3. بعد بدء التشغيل، تحقق من `/status` لتأكيد حالة اتصال البوت (`BOT_RUNTIME_STATE`) وقاعدة البيانات (`MongoDB` أو `SQLite`) ثم اختبر `/start` من تليجرام وافتح زر WebView للتأكد من عمل `initData` وبث الفيديو الفعلي.
+
+---
+
+## 13. طريقة النسخ الاحتياطي والاستعادة
+
+- **النسخة الاحتياطية الحالية المنشأة قبل الإصلاح:**
+  - المسار: `C:\Users\arab1\.gemini\antigravity\scratch\telegram_movie_bot_backups\backup_20261204_015025`
+  - تتضمن ملفات المصدر السابقة + نسخة متسقة من القاعدة عبر `sqlite3.Connection.backup()` باسم `movies.db.bak` (حجم `24,969,216` بايت) مع استبعاد ملفات الأسرار والجلسات.
+- **لأخذ نسخة احتياطية جديدة مستقبلاً:** استخدم سكريبت النسخ المعتمد أو `sqlite3.Connection.backup()` أثناء التوقف أو عبر SQLite Online Backup API، وصدّر مجموعات MongoDB بـ `mongodump`.
+- **للاستعادة:** أوقف الخادم، انسخ `movies.db.bak` إلى `movies.db`، وأعد تشغيل التطبيق.
+
+---
+
+## 14. مخاطر وقرارات تحتاج تدخلك
+
+1. **تدوير جميع الأسرار السابقة فوراً (أولوية قصوى):** نظراً لأن المستودع والسكريبتات القديمة كانت تحتوي على قيم مفاتيح مكشوفة سابقاً (مثل مفاتيح `Render` و `TMDB` وربما توكن البوت أو `MONGO_URI` في سجل Git القديم)، **يجب تدوير/إعادة إصدار** `BOT_TOKEN` و `MONGO_URI` (كلمة مرور قاعدة Atlas) و `TMDB_API_KEY` و `RENDER_API_KEY` و `GEMINI_API_KEY` وتوليد `SESSION_SECRET` جديد قبل الاعتماد على النشر الإنتاجي.
+2. **اعتماد فرع العمل والدمج مع `main`:** تم ترك فرع `main` سليماً عند Commit `38fc537` كـ Restore Point، وجميع التغييرات على فرع `audit-rebuild-v2`. يفضّل مراجعة التغييرات واختبار البث الفعلي عبر تليجرام قبل الدمج أو الدفع للإنتاج.
+3. **تنبيه حول ملفات السكريبتات المؤقتة القديمة في المجلد:** لا تزال توجد سكريبتات سحب/فحص مؤقتة غير متتبعة (`??`) من مهام سابقة داخل المجلد الجذري (مثل `hyper_fleet_*`, `test_*`) لم تُحذف حفاظاً على عدم فقدان أي أداة قد تحتاجها؛ يُنصح بمراجعتها وأرشفتها عند تنظيف المستودع.
+4. **اختبار البث الحي بعد النشر:** فور ضبط المتغيرات على بيئة متصلة بالإنترنت، قم باختبار تشغيل فيلم حقيقي ومسلسل وكرتون داخل Telegram WebApp لتأكيد سرعة بث MTProto وتخزين التقدم في MongoDB Atlas.

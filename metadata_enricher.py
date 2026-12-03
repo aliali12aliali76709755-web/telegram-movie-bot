@@ -14,10 +14,12 @@ if dir_path not in sys.path:
 
 import database
 
-TMDB_KEYS = [
-    '4e44d9029b1270a757cddc766a1bcb63',
-    '844dba0bfd8f3a4f3799f6130ef9e335'
-]
+def _load_tmdb_keys() -> list:
+    raw = os.environ.get('TMDB_API_KEYS', '') or os.environ.get('TMDB_API_KEY', '')
+    keys = [k.strip() for k in raw.split(',') if k.strip()]
+    return keys
+
+TMDB_KEYS = _load_tmdb_keys()
 
 TMDB_GENRES = {
     28: "أكشن",
@@ -67,6 +69,8 @@ def clean_movie_search_title(raw_title: str) -> str:
 _key_idx = 0
 def get_tmdb_key():
     global _key_idx
+    if not TMDB_KEYS:
+        return ""
     k = TMDB_KEYS[_key_idx % len(TMDB_KEYS)]
     _key_idx += 1
     return k
@@ -220,6 +224,8 @@ def generate_candidate_queries(raw_title: str) -> list:
 
 def query_tmdb_api(query_str: str, year: int = None, language: str = 'ar'):
     key = get_tmdb_key()
+    if not key:
+        return []
     url = f"https://api.themoviedb.org/3/search/movie?api_key={key}&query={urllib.parse.quote(query_str)}&language={language}"
     if year:
         url += f"&year={year}"
@@ -264,7 +270,7 @@ def fetch_from_tmdb(query_title: str):
                 genres = [TMDB_GENRES[gid] for gid in genre_ids if gid in TMDB_GENRES]
 
                 # If Arabic overview is empty or poster is missing, fetch English details
-                if not overview or not poster_path or not backdrop_path or not genres:
+                if (not overview or not poster_path or not backdrop_path or not genres) and get_tmdb_key():
                     try:
                         key = get_tmdb_key()
                         en_url = f"https://api.themoviedb.org/3/movie/{top['id']}?api_key={key}&language=en-US"
