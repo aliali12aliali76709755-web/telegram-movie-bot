@@ -137,6 +137,54 @@ def parse_byte_range(range_header: str, file_size: int):
     return 0, file_size - 1, False
 
 
+def _sanitize_download_filename(item: dict | None, item_id: int, mime_type: str = "video/mp4") -> tuple[str, str]:
+    """Builds sanitized (ascii_filename, utf8_filename) safe for Content-Disposition."""
+    ext_map = {
+        "video/x-matroska": ".mkv",
+        "video/webm": ".webm",
+        "video/quicktime": ".mov",
+        "video/x-msvideo": ".avi",
+        "video/mp4": ".mp4",
+    }
+    ext = ext_map.get((mime_type or "").lower().split(";")[0].strip(), ".mp4")
+
+    raw_title = ""
+    if item:
+        raw_title = item.get("title") or item.get("clean_title") or item.get("arabic_title") or ""
+        if item.get("is_series") == 1 and item.get("episode_num"):
+            s_num = int(item.get("season_num") or 1)
+            e_num = int(item.get("episode_num") or 1)
+            tag = f"S{s_num:02d}E{e_num:02d}"
+            if tag.lower() not in raw_title.lower():
+                base_series = item.get("series_title") or raw_title or f"Series_{item_id}"
+                raw_title = f"{base_series} {tag}"
+
+    cleaned = re.sub(r"https?://\S+", " ", str(raw_title or ""))
+    cleaned = re.sub(r"@[A-Za-z0-9_]{3,}", " ", cleaned)
+    cleaned = re.sub(r"[\x00-\x1f\x7f\"\\/:*?<>|;]+", " ", cleaned)
+    cleaned = re.sub(r"\.\.+", ".", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" ._-")
+    if not cleaned:
+        cleaned = f"CinemaJet_{item_id}"
+    cleaned = cleaned[:120]
+
+    utf8_name = f"{cleaned}{ext}"
+    ascii_base = re.sub(r"[^A-Za-z0-9._ -]+", "_", cleaned)
+    ascii_base = re.sub(r"[_\s]+", "_", ascii_base).strip("._-")
+    if not ascii_base or len(ascii_base) < 2:
+        ascii_base = f"CinemaJet_{item_id}"
+    ascii_name = f"{ascii_base[:120]}{ext}"
+    return ascii_name, utf8_name
+
+
+def _build_content_disposition(item: dict | None, item_id: int, mime_type: str = "video/mp4") -> str:
+    ascii_name, utf8_name = _sanitize_download_filename(item, item_id, mime_type)
+    header = f'attachment; filename="{ascii_name}"'
+    if utf8_name != ascii_name:
+        header += f"; filename*=UTF-8''{urllib.parse.quote(utf8_name)}"
+    return header
+
+
 def resolve_media_target(item_id: int):
     """
     Resolves Telegram document metadata for item_id.
@@ -268,7 +316,7 @@ class HealthHandler(BaseHTTPRequestHandler):
             self.send_header("Vary", "Origin")
         self.send_header("Access-Control-Allow-Methods", "GET, HEAD, POST, PUT, DELETE, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, Range")
-        self.send_header("Access-Control-Expose-Headers", "Content-Range, Content-Length, Accept-Ranges")
+        self.send_header("Access-Control-Expose-Headers", "Content-Range, Content-Length, Accept-Ranges, Content-Disposition")
 
     def send_json(self, status_code: int, payload: dict, cache_control: str = "no-store", extra_cookies: list = None):
         # Drain small unread POST/PUT request bodies before responding early (prevents TCP RST on Windows/proxies)
@@ -415,6 +463,12 @@ class HealthHandler(BaseHTTPRequestHandler):
                     return
                 target_msg_id, ch_peer, alt_peer, doc, file_size, mime_type = resolve_media_target(item_id)
                 if doc and file_size > 0:
+                    is_download = params.get("download", ["0"])[0].lower() in ("1", "true", "yes")
+                    cd_header = None
+                    if is_download:
+                        import database
+                        dl_item = database.get_movie_by_id(item_id)
+                        cd_header = _build_content_disposition(dl_item, item_id, mime_type)
                     range_header = self.headers.get("Range")
                     if range_header:
                         start, end, is_range = parse_byte_range(range_header, file_size)
@@ -422,6 +476,8 @@ class HealthHandler(BaseHTTPRequestHandler):
                             content_length = end - start + 1
                             self.send_response(206)
                             self.send_header("Content-Type", mime_type or "video/mp4")
+                            if cd_header:
+                                self.send_header("Content-Disposition", cd_header)
                             self.send_header("Content-Range", f"bytes {start}-{end}/{file_size}")
                             self.send_header("Content-Length", str(content_length))
                             self.send_header("Accept-Ranges", "bytes")
@@ -433,6 +489,8 @@ class HealthHandler(BaseHTTPRequestHandler):
                             return
                     self.send_response(200)
                     self.send_header("Content-Type", mime_type or "video/mp4")
+                    if cd_header:
+                        self.send_header("Content-Disposition", cd_header)
                     self.send_header("Content-Length", str(file_size))
                     self.send_header("Accept-Ranges", "bytes")
                     self.send_header("Cache-Control", "private, max-age=1800, no-transform")
@@ -518,9 +576,17 @@ class HealthHandler(BaseHTTPRequestHandler):
             return
 
         content_length = end - start + 1
+        is_download = params.get("download", ["0"])[0].lower() in ("1", "true", "yes")
+        cd_header = None
+        if is_download:
+            import database
+            dl_item = database.get_movie_by_id(item_id)
+            cd_header = _build_content_disposition(dl_item, item_id, mime_type)
 
         self.send_response(206 if is_range_request else 200)
         self.send_header("Content-Type", mime_type or "video/mp4")
+        if cd_header:
+            self.send_header("Content-Disposition", cd_header)
         if is_range_request:
             self.send_header("Content-Range", f"bytes {start}-{end}/{file_size}")
         self.send_header("Content-Length", str(content_length))
@@ -744,11 +810,24 @@ class HealthHandler(BaseHTTPRequestHandler):
                 self.send_error_json(404, "SOURCE_UNAVAILABLE", "مصدر التشغيل غير متوفر لهذا العمل حالياً")
                 return
             st_token = security_service.create_stream_token(item_id, ctx["uid"], ttl_sec=7200)
-            self.send_json(200, {
-                "status": "success",
-                "stream_url": f"/api/stream/{item_id}?st={urllib.parse.quote(st_token)}",
-                "expires_in": 7200,
-            })
+            is_download = params.get("download", ["0"])[0].lower() in ("1", "true", "yes")
+            base_stream_url = f"/api/stream/{item_id}?st={urllib.parse.quote(st_token)}"
+            if is_download:
+                ascii_name, _ = _sanitize_download_filename(item, item_id)
+                dl_url = f"{base_stream_url}&download=1"
+                self.send_json(200, {
+                    "status": "success",
+                    "stream_url": dl_url,
+                    "download_url": dl_url,
+                    "filename": ascii_name,
+                    "expires_in": 7200,
+                })
+            else:
+                self.send_json(200, {
+                    "status": "success",
+                    "stream_url": base_stream_url,
+                    "expires_in": 7200,
+                })
             return
 
         # 4. Similar Media Recommendations

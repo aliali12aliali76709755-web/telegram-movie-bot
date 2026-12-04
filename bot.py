@@ -18,11 +18,9 @@ import cryptg
 from telethon import TelegramClient, events, Button, types, errors
 from telethon.tl import types as tl_types
 from telethon.sessions import MemorySession, StringSession
-from telethon.tl.types import DocumentAttributeVideo
 from database import (
-    get_media_item_by_id, search_media, get_stats, 
+    get_media_item_by_id, search_media, get_stats,
     get_series_seasons, get_season_episodes, get_next_episode,
-    mark_transferred
 )
 import admin_service
 import admin_handlers
@@ -38,11 +36,50 @@ BOT_TOKEN = security_service.get_bot_token()
 def build_webapp_button(text: str, url: str):
     """Creates a native Telegram inline WebView button when supported by Telethon TL types."""
     if hasattr(tl_types, "KeyboardInlineButton") and hasattr(tl_types, "InlineButtonTypeWebView"):
-        return tl_types.KeyboardInlineButton(
+        btn = tl_types.KeyboardInlineButton(
             text=text,
             type=tl_types.InlineButtonTypeWebView(url=url),
         )
+        if Button._is_inline(btn):
+            return btn
     return Button.url(text, url=url)
+
+def build_media_webapp_url(item_id: int, is_episode: bool = False) -> str:
+    if is_episode:
+        return f"{MINIAPP_URL}?startapp=ep_{int(item_id)}"
+    return f"{MINIAPP_URL}?movie={int(item_id)}"
+
+def _has_webview_buttons(buttons) -> bool:
+    if not buttons:
+        return False
+    wv_type = getattr(tl_types, "InlineButtonTypeWebView", None)
+    if wv_type is None:
+        return False
+    rows = buttons if isinstance(buttons, (list, tuple)) else [[buttons]]
+    for row in rows:
+        row_items = row if isinstance(row, (list, tuple)) else [row]
+        for btn in row_items:
+            if isinstance(getattr(btn, "type", None), wv_type):
+                return True
+    return False
+
+def _buttons_to_url_fallback(buttons):
+    if not buttons:
+        return buttons
+    wv_type = getattr(tl_types, "InlineButtonTypeWebView", None)
+    rows = buttons if isinstance(buttons, (list, tuple)) else [[buttons]]
+    converted = []
+    for row in rows:
+        row_items = row if isinstance(row, (list, tuple)) else [row]
+        new_row = []
+        for btn in row_items:
+            btn_type = getattr(btn, "type", None)
+            if wv_type is not None and isinstance(btn_type, wv_type):
+                new_row.append(Button.url(btn.text, url=btn_type.url))
+            else:
+                new_row.append(btn)
+        converted.append(new_row)
+    return converted
 
 BOT_USERNAME = "@zxeeabot"
 MOVIES_CHANNEL = -1004477353424
@@ -220,6 +257,41 @@ async def safe_answer(event, *args, **kwargs):
     except Exception:
         return None
 
+async def safe_reply(event, text, buttons=None, **kwargs):
+    """Replies safely, falling back to Button.url if Telegram/Telethon rejects WebView inline buttons."""
+    try:
+        return await event.reply(text, buttons=buttons, **kwargs)
+    except Exception as e:
+        if buttons is not None and _has_webview_buttons(buttons):
+            print(f"⚠️ WebView button reply fallback to Button.url: {security_service.mask_secret(str(e))}", flush=True)
+            return await event.reply(text, buttons=_buttons_to_url_fallback(buttons), **kwargs)
+        raise
+
+async def safe_send_message(chat_id, text, buttons=None, **kwargs):
+    """Sends message safely, falling back to Button.url if Telegram/Telethon rejects WebView inline buttons."""
+    try:
+        return await bot.send_message(chat_id, text, buttons=buttons, **kwargs)
+    except Exception as e:
+        if buttons is not None and _has_webview_buttons(buttons):
+            print(f"⚠️ WebView button send fallback to Button.url: {security_service.mask_secret(str(e))}", flush=True)
+            return await bot.send_message(chat_id, text, buttons=_buttons_to_url_fallback(buttons), **kwargs)
+        raise
+
+async def safe_edit(event, text, buttons=None, **kwargs):
+    """Edits message safely, ignoring MessageNotModifiedError and falling back to Button.url if needed."""
+    try:
+        return await event.edit(text, buttons=buttons, **kwargs)
+    except errors.MessageNotModifiedError:
+        return None
+    except Exception as e:
+        if buttons is not None and _has_webview_buttons(buttons):
+            print(f"⚠️ WebView button edit fallback to Button.url: {security_service.mask_secret(str(e))}", flush=True)
+            try:
+                return await event.edit(text, buttons=_buttons_to_url_fallback(buttons), **kwargs)
+            except errors.MessageNotModifiedError:
+                return None
+        raise
+
 SEASON_NAMES = {
     1: "الأول", 2: "الثاني", 3: "الثالث", 4: "الرابع",
     5: "الخامس", 6: "السادس", 7: "السابع", 8: "الثامن",
@@ -227,99 +299,162 @@ SEASON_NAMES = {
 }
 
 STORE_BOT_USERNAME = os.environ.get("STORE_BOT_USERNAME", "@NitroJet3BOT")
-STORE_CAPTION_LINE = f"🛒 **المتجر الخاص بالبوت: {STORE_BOT_USERNAME}**"
 
-def format_caption(item, storage_msg=None):
-    if storage_msg and getattr(storage_msg, 'text', None) and BOT_USERNAME in storage_msg.text:
-        text = storage_msg.text
-        if STORE_BOT_USERNAME not in text:
-            lines = text.split('\n')
-            new_lines = []
-            added = False
-            for line in lines:
-                new_lines.append(line)
-                if BOT_USERNAME.lower() in line.lower() and not added:
-                    new_lines.append(STORE_CAPTION_LINE)
-                    added = True
-            if not added:
-                new_lines.append(STORE_CAPTION_LINE)
-            text = '\n'.join(new_lines)
-        return text
+def build_welcome_view():
+    text = (
+        "أهلاً بك في **سينما جيت (CinemaJet)** 🎬\n\n"
+        "• افتح **التطبيق المصغر** لتصفح المكتبة، المشاهدة الفورية، وحفظ المفضلة داخل تليجرام.\n"
+        "• أو أرسل اسم أي فيلم أو مسلسل هنا وسأفتحه لك داخل التطبيق مباشرة.\n"
+        "• لا تتذكر اسم العمل؟ جرّب **باحث المشاهد بالذكاء الاصطناعي**!"
+    )
+    buttons = [
+        [build_webapp_button("🚀 فتح تطبيق سينما جيت 🎬", MINIAPP_URL)],
+        [
+            Button.inline("🧠 باحث المشاهد", data="ai_user_start"),
+            Button.inline("✨ اقترح لي أفلام", data="ai_user_suggest")
+        ],
+        [
+            Button.inline("⚙️ الإعدادات والتنبيهات", data="user_settings_menu"),
+            Button.inline("ℹ️ عن المنصة", data="about_platform")
+        ]
+    ]
+    return text, buttons
 
-    if item.get('is_series'):
-        s_name = SEASON_NAMES.get(item.get('season_num', 1), str(item.get('season_num', 1)))
-        return (
-            f"🎬 **مسلسل: {item.get('series_title', '')}**\n"
-            f"🍿 **الموسم {s_name} — الحلقة {item.get('episode_num', 1)}**\n"
-            f"✨ **عبر: {BOT_USERNAME}**\n"
-            f"{STORE_CAPTION_LINE}"
+def build_about_platform_view(include_home: bool = True):
+    try:
+        stats = get_stats() or {}
+    except Exception:
+        stats = {}
+    total_items = int(stats.get("total", 0) or 0)
+    total_movies = int(stats.get("total_movies", 0) or 0)
+    total_series = int(stats.get("total_series", 0) or 0)
+    text = (
+        "ℹ️ **عن منصة سينما جيت (CinemaJet)** 🎬\n"
+        "━━━━━━━━━━━━━━━━━━━━━\n"
+        "منصة عربية متكاملة لمشاهدة وتنزيل الأفلام والمسلسلات والأنمي بجودة عالية مباشرة عبر التطبيق المصغر والموقع الرسمي.\n\n"
+        "📊 **إحصائيات المكتبة الحالية:**\n"
+        f"• 🎞️ إجمالي الأعمال: **{total_items:,}**\n"
+        f"• 🎬 الأفلام المتوفرة: **{total_movies:,}**\n"
+        f"• 📺 المسلسلات المتوفرة: **{total_series:,}**\n\n"
+        "🔗 **الحسابات والقنوات الرسمية:**\n"
+        f"• 🤖 البوت الرسمي: {BOT_USERNAME}\n"
+        f"• 🛍️ متجر البوت: {STORE_BOT_USERNAME}\n"
+        "• 👨‍💻 الدعم الفني: @DSAS3\n"
+        "━━━━━━━━━━━━━━━━━━━━━\n"
+        "👇 **اضغط لفتح التطبيق المصغر:**"
+    )
+    buttons = [
+        [build_webapp_button("🚀 فتح تطبيق سينما جيت 🎬", MINIAPP_URL)],
+        [
+            Button.url("🛍️ متجر البوت", url="https://t.me/NitroJet3BOT"),
+            Button.url("👨‍💻 الدعم الفني", url="https://t.me/DSAS3")
+        ]
+    ]
+    if include_home:
+        buttons.append([Button.inline("🏠 الرئيسية", data="back_home")])
+    return text, buttons
+
+def build_media_webapp_card(item: dict, is_episode: bool = False, is_owner: bool = False):
+    item_id = int(item["id"])
+    url = build_media_webapp_url(item_id, is_episode=is_episode)
+    if is_episode:
+        series_title = item.get("series_title") or item.get("clean_title") or "مسلسل"
+        season_num = item.get("season_num", 1)
+        episode_num = item.get("episode_num", 1)
+        s_name = SEASON_NAMES.get(season_num, str(season_num))
+        text = (
+            f"📺 **مسلسل: {series_title}**\n"
+            f"🍿 **الموسم {s_name} — الحلقة {episode_num}**\n"
+            "━━━━━━━━━━━━━━━━━━━━━\n"
+            "🎬 **المشاهدة والتنزيل متاحان حصرياً داخل تطبيق سينما جيت والموقع:**"
         )
+        btn_label = "🎬 فتح الحلقة في سينما جيت"
+        copy_data = f"copylink_ep_{item_id}"
+    elif item.get("is_series") == 1:
+        series_title = item.get("series_title") or item.get("clean_title") or "مسلسل"
+        seasons = get_series_seasons(series_title)
+        text = (
+            f"📺 **{series_title}**\n"
+            "━━━━━━━━━━━━━━━━━━━━━\n"
+            f"• عدد المواسم المتوفرة: **{len(seasons)}**\n"
+            "🎬 **المشاهدة والتنزيل متاحان حصرياً داخل تطبيق سينما جيت والموقع:**"
+        )
+        btn_label = "📺 فتح المسلسل في سينما جيت"
+        copy_data = f"copylink_series_{item_id}"
     else:
-        return (
-            f"🎬 **فيلم: {item.get('clean_title', '')}**\n"
-            f"🌟 **الجودة: {item.get('quality', 'HD')}**\n"
-            f"✨ **عبر: {BOT_USERNAME}**\n"
-            f"{STORE_CAPTION_LINE}"
+        title = item.get("clean_title") or item.get("arabic_title") or "فيلم"
+        quality = item.get("quality") or "HD"
+        year = item.get("release_year")
+        year_line = f"📅 **السنة:** {year}\n" if year else ""
+        text = (
+            f"🎬 **فيلم: {title}**\n"
+            f"🌟 **الجودة:** {quality}\n"
+            f"{year_line}"
+            "━━━━━━━━━━━━━━━━━━━━━\n"
+            "🍿 **المشاهدة والتنزيل متاحان حصرياً داخل تطبيق سينما جيت والموقع:**"
         )
+        btn_label = "🎬 فتح الفيلم في سينما جيت"
+        copy_data = f"copylink_movie_{item_id}"
 
-def verify_content_integrity(item, storage_msg) -> bool:
-    """
-    Validates that the file in storage_msg actually corresponds to the requested item.
-    Ensures media exists and prevents false positive blocks for valid transferred files.
-    """
-    if not storage_msg or not storage_msg.media:
-        return False
-
-    # As long as storage_msg has valid media/document, accept the target_msg_id
-    if hasattr(storage_msg.media, 'document') and storage_msg.media.document:
-        return True
-    if hasattr(storage_msg.media, 'video') and storage_msg.media.video:
-        return True
-
-    return True
+    buttons = [[build_webapp_button(btn_label, url)]]
+    if is_owner:
+        buttons.append([Button.inline("🔗 نسخ رابط المشاركة", data=copy_data)])
+    return text, buttons
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 # 1. ADMIN COMMANDS & STATE HANDLER
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-@bot.on(events.NewMessage(pattern=r'^/admin', func=lambda e: e.is_private))
+@bot.on(events.NewMessage(pattern=r'^\s*[\u200e\u200f]?/admin(?:@[\w_]+)?(?:\s|$)', func=lambda e: e.is_private))
 async def admin_cmd_handler(event):
+    if not event.sender_id:
+        return
     if repository.is_user_blocked(event.sender_id):
-        await event.reply("🚫 عذراً، تم تقييد وصول هذا الحساب للبوت.")
+        await safe_reply(event, "🚫 عذراً، تم تقييد وصول هذا الحساب للبوت.")
         return
 
     if not admin_handlers.is_admin(event.sender_id):
         return
-    text = admin_handlers.get_main_menu_text()
-    buttons = admin_handlers.get_main_menu_buttons()
-    await event.reply(text, buttons=buttons)
-
-@bot.on(events.NewMessage(pattern=r'^/(cancel|exit|الغاء|خروج)', func=lambda e: e.is_private))
-async def cancel_cmd_handler(event):
-    if event.sender_id in admin_handlers.ADMIN_STATES:
-        del admin_handlers.ADMIN_STATES[event.sender_id]
+    admin_handlers.ADMIN_STATES.pop(event.sender_id, None)
     ai_service.set_user_ai_mode(event.sender_id, False)
     ai_service.set_admin_ai_mode(event.sender_id, False)
-    await event.reply("✅ تم إلغاء العملية والعودة للوضع الطبيعي.", buttons=Button.clear())
+    text = admin_handlers.get_main_menu_text(event.sender_id)
+    buttons = admin_handlers.get_main_menu_buttons()
+    await safe_reply(event, text, buttons=buttons)
+
+@bot.on(events.NewMessage(pattern=r'^\s*[\u200e\u200f]?/(?:cancel|exit|الغاء|إلغاء|خروج)(?:@[\w_]+)?(?:\s|$)', func=lambda e: e.is_private))
+async def cancel_cmd_handler(event):
+    if not event.sender_id:
+        return
+    admin_handlers.ADMIN_STATES.pop(event.sender_id, None)
+    ai_service.set_user_ai_mode(event.sender_id, False)
+    ai_service.set_admin_ai_mode(event.sender_id, False)
+    await safe_reply(event, "✅ تم إلغاء العملية والعودة للوضع الطبيعي.", buttons=Button.clear())
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 # 2. START COMMAND HANDLER
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-@bot.on(events.NewMessage(pattern=r'^\s*[\u200e\u200f]?/(?:start|ابدأ|بدء)(?:\s+(.+))?', func=lambda e: e.is_private))
+@bot.on(events.NewMessage(pattern=r'^\s*[\u200e\u200f]?/(?:start|ابدأ|بدء)(?:@[\w_]+)?(?:\s+(.+))?', func=lambda e: e.is_private))
 async def start_handler(event):
+    if not event.sender_id:
+        return
+    admin_handlers.ADMIN_STATES.pop(event.sender_id, None)
     ai_service.set_user_ai_mode(event.sender_id, False)
     ai_service.set_admin_ai_mode(event.sender_id, False)
 
-    sender = await event.get_sender()
-    admin_service.record_user(
-        event.sender_id,
-        username=getattr(sender, 'username', None),
-        first_name=getattr(sender, 'first_name', None),
-        last_name=getattr(sender, 'last_name', None)
-    )
+    try:
+        sender = await event.get_sender()
+        admin_service.record_user(
+            event.sender_id,
+            username=getattr(sender, 'username', None),
+            first_name=getattr(sender, 'first_name', None),
+            last_name=getattr(sender, 'last_name', None)
+        )
+    except Exception:
+        admin_service.record_user(event.sender_id)
 
     # Reject blocked users safely
     if repository.is_user_blocked(event.sender_id):
-        await event.reply("🚫 عذراً، تم تقييد وصول هذا الحساب للبوت. للاستفسار تواصل مع الدعم الفني.")
+        await safe_reply(event, "🚫 عذراً، تم تقييد وصول هذا الحساب للبوت. للاستفسار تواصل مع الدعم الفني.")
         return
 
     # Check Mandatory Subscription (bypass for admin) - strictly live check!
@@ -327,12 +462,20 @@ async def start_handler(event):
         is_ok, missing = await admin_handlers.check_user_subscriptions(bot, event.sender_id, force_live=True)
         if not is_ok:
             text, buttons = admin_handlers.build_fsub_prompt(missing)
-            await event.reply(text, buttons=buttons)
+            await safe_reply(event, text, buttons=buttons)
             return
 
     param = event.pattern_match.group(1) if event.pattern_match else None
     if param:
         param = param.strip()
+        if param.lower() == "about":
+            text, buttons = build_about_platform_view(include_home=True)
+            await safe_reply(event, text, buttons=buttons)
+            return
+        if param.lower() == "settings":
+            await settings_cmd_handler(event)
+            return
+
         target_id = None
         hint = None
 
@@ -361,29 +504,24 @@ async def start_handler(event):
                     await deliver_movie_by_id(event.chat_id, target_id, reply_to=event.id)
                 return
         except Exception as e:
-            print(f"Deep link dispatch error for {param}: {e}")
+            print(f"Deep link dispatch error for {param}: {security_service.mask_secret(str(e))}")
 
-    text = (
-        "أهلاً بك في **سينما جيت (CinemaJet)** 🎬\n\n"
-        "• افتح **التطبيق المصغر** لتصفح المكتبة، متابعة المشاهدة، المفضلة، والمشاهدة الفورية داخل تليجرام.\n"
-        "• أو أرسل اسم أي فيلم أو مسلسل هنا وسأجلبه لك فوراً.\n"
-        "• لا تتذكر اسم العمل؟ جرّب **باحث المشاهد بالذكاء الاصطناعي**!"
-    )
-    buttons = [
-        [build_webapp_button("🚀 فتح تطبيق سينما جيت 🎬", MINIAPP_URL)],
-        [
-            Button.inline("🧠 باحث المشاهد", data="ai_user_start"),
-            Button.inline("✨ اقترح لي أفلام", data="ai_user_suggest")
-        ],
-        [Button.inline("⚙️ الإعدادات والتنبيهات", data="user_settings_menu")]
-    ]
-    await event.reply(text, buttons=buttons)
+    text, buttons = build_welcome_view()
+    await safe_reply(event, text, buttons=buttons)
 
-@bot.on(events.NewMessage(pattern=r'^\s*[\u200e\u200f]?/(?:app|webapp|cinema|تطبيق)', func=lambda e: e.is_private))
+@bot.on(events.NewMessage(pattern=r'^\s*[\u200e\u200f]?/(?:app|webapp|cinema|تطبيق)(?:@[\w_]+)?(?:\s|$)', func=lambda e: e.is_private))
 async def miniapp_cmd_handler(event):
-    if repository.is_user_blocked(event.sender_id):
-        await event.reply("🚫 عذراً، تم تقييد وصول هذا الحساب للبوت.")
+    if not event.sender_id:
         return
+    if repository.is_user_blocked(event.sender_id):
+        await safe_reply(event, "🚫 عذراً، تم تقييد وصول هذا الحساب للبوت.")
+        return
+    if not admin_handlers.is_admin(event.sender_id):
+        is_ok, missing = await admin_handlers.check_user_subscriptions(bot, event.sender_id)
+        if not is_ok:
+            text, buttons = admin_handlers.build_fsub_prompt(missing)
+            await safe_reply(event, text, buttons=buttons)
+            return
     text = (
         "🍿 **تطبيق سينما جيت المصغر (CinemaJet Mini App)** 🎬\n"
         "━━━━━━━━━━━━━━━━━━━━━\n"
@@ -392,13 +530,53 @@ async def miniapp_cmd_handler(event):
     )
     buttons = [
         [build_webapp_button("🚀 فتح تطبيق سينما جيت 🎬", MINIAPP_URL)],
-        [Button.url("🛍️ زيارة متجر البوت", url="https://t.me/NitroJet3BOT")]
+        [
+            Button.url("🛍️ زيارة متجر البوت", url="https://t.me/NitroJet3BOT"),
+            Button.inline("ℹ️ عن المنصة", data="about_platform")
+        ]
     ]
-    await event.reply(text, buttons=buttons)
+    await safe_reply(event, text, buttons=buttons)
 
-@bot.on(events.NewMessage(pattern=r'^\s*[\u200e\u200f]?/(?:settings|اعدادات|الإعدادات)', func=lambda e: e.is_private))
-async def settings_cmd_handler(event):
+@bot.on(events.NewMessage(pattern=r'^\s*[\u200e\u200f]?/(?:about|حول|عن_المنصة)(?:@[\w_]+)?(?:\s|$)', func=lambda e: e.is_private))
+async def about_cmd_handler(event):
+    if not event.sender_id:
+        return
     if repository.is_user_blocked(event.sender_id):
+        await safe_reply(event, "🚫 عذراً، تم تقييد وصول هذا الحساب للبوت.")
+        return
+    text, buttons = build_about_platform_view(include_home=True)
+    await safe_reply(event, text, buttons=buttons)
+
+@bot.on(events.CallbackQuery(data=b"about_platform"))
+async def about_platform_callback(event):
+    if repository.is_user_blocked(event.sender_id):
+        await safe_answer(event, "🚫 تم تقييد وصول هذا الحساب.", alert=True)
+        return
+    await safe_answer(event)
+    text, buttons = build_about_platform_view(include_home=True)
+    try:
+        await safe_edit(event, text, buttons=buttons)
+    except Exception:
+        await safe_reply(event, text, buttons=buttons)
+
+@bot.on(events.CallbackQuery(data=b"back_home"))
+async def back_home_callback(event):
+    if repository.is_user_blocked(event.sender_id):
+        await safe_answer(event, "🚫 تم تقييد وصول هذا الحساب.", alert=True)
+        return
+    await safe_answer(event)
+    text, buttons = build_welcome_view()
+    try:
+        await safe_edit(event, text, buttons=buttons)
+    except Exception:
+        await safe_reply(event, text, buttons=buttons)
+
+@bot.on(events.NewMessage(pattern=r'^\s*[\u200e\u200f]?/(?:settings|اعدادات|الإعدادات)(?:@[\w_]+)?(?:\s|$)', func=lambda e: e.is_private))
+async def settings_cmd_handler(event):
+    if not event.sender_id:
+        return
+    if repository.is_user_blocked(event.sender_id):
+        await safe_reply(event, "🚫 عذراً، تم تقييد وصول هذا الحساب للبوت.")
         return
     prefs = repository.get_user_preferences(event.sender_id)
     notif_on = bool(prefs.get("notifications_enabled", 1))
@@ -413,17 +591,23 @@ async def settings_cmd_handler(event):
     buttons = [
         [Button.inline(toggle_label, data="user_toggle_notif")],
         [build_webapp_button("👤 فتح الحساب والإعدادات", f"{MINIAPP_URL}?tab=account")],
+        [Button.inline("ℹ️ عن المنصة", data="about_platform")],
     ]
-    await event.reply(text, buttons=buttons)
+    await safe_reply(event, text, buttons=buttons)
 
 @bot.on(events.CallbackQuery(pattern=r'^user_(settings_menu|toggle_notif)'))
 async def user_settings_callback(event):
+    if repository.is_user_blocked(event.sender_id):
+        await safe_answer(event, "🚫 عذراً، تم تقييد وصول هذا الحساب.", alert=True)
+        return
     action = event.pattern_match.group(1)
     if action == "toggle_notif":
         cur = repository.get_user_preferences(event.sender_id)
         new_val = 0 if cur.get("notifications_enabled", 1) else 1
         repository.update_user_preferences(event.sender_id, notifications_enabled=new_val)
         await safe_answer(event, "✅ تم حفظ تفضيل التنبيهات بنجاح", alert=False)
+    else:
+        await safe_answer(event)
     prefs = repository.get_user_preferences(event.sender_id)
     notif_on = bool(prefs.get("notifications_enabled", 1))
     notif_label = "مفعلة 🟢" if notif_on else "معطلة 🔴"
@@ -436,23 +620,26 @@ async def user_settings_callback(event):
     buttons = [
         [Button.inline(toggle_label, data="user_toggle_notif")],
         [build_webapp_button("👤 فتح الحساب والإعدادات", f"{MINIAPP_URL}?tab=account")],
+        [Button.inline("🏠 الرئيسية", data="back_home")],
     ]
     try:
-        await event.edit(text, buttons=buttons)
+        await safe_edit(event, text, buttons=buttons)
     except Exception:
-        await event.reply(text, buttons=buttons)
+        await safe_reply(event, text, buttons=buttons)
 
-@bot.on(events.NewMessage(pattern=r'^/(ai|ذكاء)', func=lambda e: e.is_private))
+@bot.on(events.NewMessage(pattern=r'^\s*[\u200e\u200f]?/(?:ai|ذكاء)(?:@[\w_]+)?(?:\s|$)', func=lambda e: e.is_private))
 async def ai_cmd_handler(event):
+    if not event.sender_id:
+        return
     if repository.is_user_blocked(event.sender_id):
-        await event.reply("🚫 عذراً، تم تقييد وصول هذا الحساب للبوت.")
+        await safe_reply(event, "🚫 عذراً، تم تقييد وصول هذا الحساب للبوت.")
         return
 
     if not admin_handlers.is_admin(event.sender_id):
         is_ok, missing = await admin_handlers.check_user_subscriptions(bot, event.sender_id)
         if not is_ok:
             text, buttons = admin_handlers.build_fsub_prompt(missing)
-            await event.reply(text, buttons=buttons)
+            await safe_reply(event, text, buttons=buttons)
             return
 
     ai_service.set_user_ai_mode(event.sender_id, True)
@@ -460,127 +647,164 @@ async def ai_cmd_handler(event):
         "🧠 **باحث المشاهد والاقتراحات بالذكاء الاصطناعي 🎬**\n"
         "━━━━━━━━━━━━━━━━━━━━━\n"
         "نسيت اسم فيلم أو تبحث عن عمل بمواصفات معينة؟\n\n"
-        "✨ اشرح لي أي مشهد، أو قصة، أو شخصيات، أو اطلب اقتراحات ذكية وسأساعدك وأوفر لك روابط المشاهدة والتحميل فوراً!\n\n"
+        "✨ اشرح لي أي مشهد، أو قصة، أو شخصيات، أو اطلب اقتراحات ذكية وسأساعدك وأوجهك مباشرة لصفحة العمل في تطبيق سينما جيت!\n\n"
         "✍️ **أرسل وصفك أو طلبك الآن في رسالة:**"
     )
     buttons = [[Button.inline("❌ خروج من وضع الذكاء الاصطناعي", data="ai_user_exit")]]
-    await event.reply(text, buttons=buttons)
+    await safe_reply(event, text, buttons=buttons)
 
-@bot.on(events.NewMessage(pattern=r'^(/(support|help)|.*الدعم\s*الفني.*)', func=lambda e: e.is_private))
+@bot.on(events.NewMessage(pattern=r'^\s*[\u200e\u200f]?(?:/(?:support|help|مساعدة|دعم)(?:@[\w_]+)?(?:\s|$)|.*الدعم\s*الفني.*)', func=lambda e: e.is_private))
 async def support_handler(event):
     text = (
         "💬 **قسم الدعم الفني والمساعدة**\n"
         "━━━━━━━━━━━━━━━━━━━━━\n"
         "لطلب أي فيلم أو مسلسل، أو للإبلاغ عن أي استفسار أو مشكلة، "
         "يسعدنا تواصلك مباشرة مع فريق الدعم الفني عبر الرابط أدناه:\n\n"
-        "👨‍💻 **معرف الدعم:** @DSAS3"
+        f"• 👨‍💻 الدعم الفني: @DSAS3\n"
+        f"• 🤖 البوت الرسمي: {BOT_USERNAME}\n"
+        f"• 🛍️ المتجر: {STORE_BOT_USERNAME}"
     )
-    buttons = [[Button.url("👨‍💻 تواصل مع الدعم الفني", url="https://t.me/DSAS3")]]
-    await event.reply(text, buttons=buttons)
+    buttons = [
+        [Button.url("👨‍💻 تواصل مع الدعم الفني", url="https://t.me/DSAS3")],
+        [
+            build_webapp_button("🚀 فتح تطبيق سينما جيت 🎬", MINIAPP_URL),
+            Button.inline("ℹ️ عن المنصة", data="about_platform")
+        ]
+    ]
+    await safe_reply(event, text, buttons=buttons)
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 # 3. TEXT & SEARCH HANDLER (WITH ADMIN STATE INTERCEPTION)
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 @bot.on(events.NewMessage(func=lambda e: e.is_private))
 async def general_message_handler(event):
+    if not event.sender_id:
+        return
     raw_text = (event.raw_text or event.text or "").strip()
     if not raw_text:
         return
 
-    # If it is any variant of /start, do not process here (already handled exclusively by start_handler)
-    if re.search(r'^[\u200e\u200f]?/(start|ابدأ|بدء)', raw_text, re.I):
+    clean_cmd_text = raw_text.lstrip('\u200e\u200f \t')
+    # Skip any slash commands (handled by dedicated command handlers)
+    if clean_cmd_text.startswith('/'):
         return
 
-    if raw_text.startswith('/'):
+    # Skip support phrase handled by support_handler
+    if re.search(r'الدعم\s*الفني', raw_text):
         return
 
-    # 1. Intercept Admin interactive states
+    # 1. Intercept Admin interactive states (with strict RBAC check)
     if event.sender_id in admin_handlers.ADMIN_STATES:
-        state = admin_handlers.ADMIN_STATES[event.sender_id]
-        action = state.get('action')
+        if not admin_handlers.is_admin(event.sender_id):
+            admin_handlers.ADMIN_STATES.pop(event.sender_id, None)
+        else:
+            state = admin_handlers.ADMIN_STATES[event.sender_id]
+            action = state.get('action')
 
-        if action == 'broadcast_await_msg':
-            admin_handlers.ADMIN_STATES[event.sender_id] = {
-                'action': 'broadcast_confirm',
-                'msg': event
-            }
-            user_ids = admin_service.get_all_user_ids()
-            buttons = [
-                [Button.inline("🚀 تأكيد وبدء الإذاعة فوراً", data="adm_bcast_confirm")],
-                [Button.inline("❌ إلغاء الإذاعة", data="adm_bcast_cancel")]
-            ]
-            await event.reply(
-                f"📢 **تم استلام رسالة الإذاعة بنجاح!**\n\n"
-                f"👥 سيتم إرسالها إلى: **{len(user_ids):,}** مستخدم.\n"
-                f"⚠️ هل أنت متأكد من بدء الإذاعة الجماعية الآن؟",
-                buttons=buttons
-            )
-            return
+            if action == 'broadcast_await_msg':
+                if not admin_handlers.has_admin_permission(event.sender_id, "notifications.manage"):
+                    admin_handlers.ADMIN_STATES.pop(event.sender_id, None)
+                    await safe_reply(event, "⚠️ غير مصرح لك بتنفيذ الإذاعة الجماعية.")
+                    return
+                admin_handlers.ADMIN_STATES[event.sender_id] = {
+                    'action': 'broadcast_confirm',
+                    'msg': event
+                }
+                user_ids = admin_service.get_all_user_ids()
+                buttons = [
+                    [Button.inline("🚀 تأكيد وبدء الإذاعة فوراً", data="adm_bcast_confirm")],
+                    [Button.inline("❌ إلغاء الإذاعة", data="adm_bcast_cancel")]
+                ]
+                await safe_reply(
+                    event,
+                    f"📢 **تم استلام رسالة الإذاعة بنجاح!**\n\n"
+                    f"👥 سيتم إرسالها إلى: **{len(user_ids):,}** مستخدم.\n"
+                    f"⚠️ هل أنت متأكد من بدء الإذاعة الجماعية الآن؟",
+                    buttons=buttons
+                )
+                return
 
-        elif action == 'fsub_add_title':
-            title = event.text.strip()
-            state['title'] = title
-            state['action'] = 'fsub_add_link'
-            type_name = 'البوت' if state['type'] == 'bot' else ('القناة' if state['type'] == 'channel' else 'القروب')
-            await event.reply(
-                f"🔗 **أرسل الآن رابط {type_name} أو المعرف العام:**\n"
-                f"مثال: `https://t.me/example` أو `@example`\n\n"
-                f"• للإلغاء، أرسل `/cancel`."
-            )
-            return
+            elif action == 'fsub_add_title':
+                if not admin_handlers.has_admin_permission(event.sender_id, "fsub.manage"):
+                    admin_handlers.ADMIN_STATES.pop(event.sender_id, None)
+                    await safe_reply(event, "⚠️ غير مصرح لك بإدارة الاشتراك الإجباري.")
+                    return
+                state['title'] = raw_text
+                state['action'] = 'fsub_add_link'
+                type_name = 'البوت' if state['type'] == 'bot' else ('القناة' if state['type'] == 'channel' else 'القروب')
+                await safe_reply(
+                    event,
+                    f"🔗 **أرسل الآن رابط {type_name} أو المعرف العام:**\n"
+                    f"مثال: `https://t.me/example` أو `@example`\n\n"
+                    f"• للإلغاء، أرسل `/cancel`."
+                )
+                return
 
-        elif action == 'fsub_add_link':
-            link = event.text.strip()
-            state['link'] = link
-            if state['type'] == 'bot':
+            elif action == 'fsub_add_link':
+                if not admin_handlers.has_admin_permission(event.sender_id, "fsub.manage"):
+                    admin_handlers.ADMIN_STATES.pop(event.sender_id, None)
+                    await safe_reply(event, "⚠️ غير مصرح لك بإدارة الاشتراك الإجباري.")
+                    return
+                state['link'] = raw_text
+                if state['type'] == 'bot':
+                    admin_service.add_mandatory_channel(
+                        title=state['title'],
+                        link_or_username=state['link'],
+                        chat_id=None,
+                        channel_type='bot'
+                    )
+                    del admin_handlers.ADMIN_STATES[event.sender_id]
+                    text, buttons = admin_handlers.get_fsub_view()
+                    await safe_reply(event, f"✅ **تمت إضافة البوت ({state['title']}) بنجاح!**", buttons=buttons)
+                    return
+                else:
+                    state['action'] = 'fsub_add_chat_id'
+                    type_name = 'القناة' if state['type'] == 'channel' else 'القروب'
+                    await safe_reply(
+                        event,
+                        f"🆔 **أرسل الآن معرف {type_name} الرقمي (Chat ID) أو المعرف العام (@username) للتحقق:**\n"
+                        f"• للعامة: `@channel_username`\n"
+                        f"• للخاصة: آيدي القناة الرقمي مثل `-1001234567890`\n"
+                        f"*(ملاحظة هامة: يجب رفع البوت مشرفاً في القناة/القروب ليتمكن من فحص الأعضاء)*\n\n"
+                        f"• أو أرسل نفس الرابط/المعرف إذا كانت عامة."
+                    )
+                    return
+
+            elif action == 'fsub_add_chat_id':
+                if not admin_handlers.has_admin_permission(event.sender_id, "fsub.manage"):
+                    admin_handlers.ADMIN_STATES.pop(event.sender_id, None)
+                    await safe_reply(event, "⚠️ غير مصرح لك بإدارة الاشتراك الإجباري.")
+                    return
+                chat_id_val = raw_text
                 admin_service.add_mandatory_channel(
                     title=state['title'],
                     link_or_username=state['link'],
-                    chat_id=None,
-                    channel_type='bot'
+                    chat_id=chat_id_val,
+                    channel_type=state['type']
                 )
                 del admin_handlers.ADMIN_STATES[event.sender_id]
                 text, buttons = admin_handlers.get_fsub_view()
-                await event.reply(f"✅ **تمت إضافة البوت ({state['title']}) بنجاح!**", buttons=buttons)
-                return
-            else:
-                state['action'] = 'fsub_add_chat_id'
-                type_name = 'القناة' if state['type'] == 'channel' else 'القروب'
-                await event.reply(
-                    f"🆔 **أرسل الآن معرف {type_name} الرقمي (Chat ID) أو المعرف العام (@username) للتحقق:**\n"
-                    f"• للعامة: `@channel_username`\n"
-                    f"• للخاصة: آيدي القناة الرقمي مثل `-1001234567890`\n"
-                    f"*(ملاحظة هامة: يجب رفع البوت مشرفاً في القناة/القروب ليتمكن من فحص الأعضاء)*\n\n"
-                    f"• أو أرسل نفس الرابط/المعرف إذا كانت عامة."
-                )
+                await safe_reply(event, f"✅ **تمت إضافة {state['title']} بنجاح وتفعيل الفحص!**", buttons=buttons)
                 return
 
-        elif action == 'fsub_add_chat_id':
-            chat_id_val = event.text.strip()
-            admin_service.add_mandatory_channel(
-                title=state['title'],
-                link_or_username=state['link'],
-                chat_id=chat_id_val,
-                channel_type=state['type']
-            )
-            del admin_handlers.ADMIN_STATES[event.sender_id]
-            text, buttons = admin_handlers.get_fsub_view()
-            await event.reply(f"✅ **تمت إضافة {state['title']} بنجاح وتفعيل الفحص!**", buttons=buttons)
-            return
-
-        elif action == 'ai_await_key':
-            key_input = event.text.strip()
-            del admin_handlers.ADMIN_STATES[event.sender_id]
-            status_msg = await event.reply("⏳ جاري اختبار وصلاحية المفتاح مع مزود الذكاء الاصطناعي...")
-            ok, res = await asyncio.to_thread(ai_service.test_api_key, key_input)
-            if ok:
-                ai_service.set_ai_api_key(key_input)
-                text, buttons = admin_handlers.get_ai_settings_view()
-                await status_msg.edit(f"🎉 **تم حفظ واختبار مفتاح الـ API بنجاح!**\nالذكاء الاصطناعي مفعّل وجاهز لخدمة المستخدمين والمدير فوراً.", buttons=buttons)
-            else:
-                text, buttons = admin_handlers.get_ai_settings_view()
-                await status_msg.edit(f"❌ **فشل التحقق من المفتاح:**\n`{res}`\n\nيرجى التأكد من صحة المفتاح وإعادة المحاولة.", buttons=buttons)
-            return
+            elif action == 'ai_await_key':
+                if not admin_handlers.has_admin_permission(event.sender_id, "admin.key"):
+                    admin_handlers.ADMIN_STATES.pop(event.sender_id, None)
+                    await safe_reply(event, "⚠️ غير مصرح لك بتحديث مفتاح الذكاء الاصطناعي.")
+                    return
+                key_input = raw_text
+                del admin_handlers.ADMIN_STATES[event.sender_id]
+                status_msg = await safe_reply(event, "⏳ جاري اختبار وصلاحية المفتاح مع مزود الذكاء الاصطناعي...")
+                ok, res = await asyncio.to_thread(ai_service.test_api_key, key_input)
+                if ok:
+                    ai_service.set_ai_api_key(key_input)
+                    text, buttons = admin_handlers.get_ai_settings_view()
+                    await status_msg.edit("🎉 **تم حفظ واختبار مفتاح الـ API بنجاح!**\nالذكاء الاصطناعي مفعّل وجاهز لخدمة المستخدمين والمدير فوراً.", buttons=buttons)
+                else:
+                    text, buttons = admin_handlers.get_ai_settings_view()
+                    safe_res = security_service.mask_secret(str(res))[:120]
+                    await status_msg.edit(f"❌ **فشل التحقق من المفتاح:**\n`{safe_res}`\n\nيرجى التأكد من صحة المفتاح وإعادة المحاولة.", buttons=buttons)
+                return
 
     # 1.5 Intercept Admin AI Assistant Dialogue
     if admin_handlers.is_admin(event.sender_id) and ai_service.is_admin_in_ai_mode(event.sender_id):
@@ -594,27 +818,30 @@ async def general_message_handler(event):
             [Button.inline("🔄 مسح الذاكرة", data="adm_ai_reset_mem")],
             [Button.inline("❌ إنهاء المحادثة والعودة للوحة", data="adm_ai_exit")]
         ]
-        await event.reply(ai_reply, buttons=buttons)
+        await safe_reply(event, ai_reply, buttons=buttons)
         return
 
     # 2. Record User & Check Mandatory Subscription
-    sender = await event.get_sender()
-    admin_service.record_user(
-        event.sender_id,
-        username=getattr(sender, 'username', None),
-        first_name=getattr(sender, 'first_name', None),
-        last_name=getattr(sender, 'last_name', None)
-    )
+    try:
+        sender = await event.get_sender()
+        admin_service.record_user(
+            event.sender_id,
+            username=getattr(sender, 'username', None),
+            first_name=getattr(sender, 'first_name', None),
+            last_name=getattr(sender, 'last_name', None)
+        )
+    except Exception:
+        admin_service.record_user(event.sender_id)
 
     if repository.is_user_blocked(event.sender_id):
-        await event.reply("🚫 عذراً، تم تقييد وصول هذا الحساب للبوت.")
+        await safe_reply(event, "🚫 عذراً، تم تقييد وصول هذا الحساب للبوت.")
         return
 
     if not admin_handlers.is_admin(event.sender_id):
         is_ok, missing = await admin_handlers.check_user_subscriptions(bot, event.sender_id)
         if not is_ok:
             text, buttons = admin_handlers.build_fsub_prompt(missing)
-            await event.reply(text, buttons=buttons)
+            await safe_reply(event, text, buttons=buttons)
             return
 
     # 2.5 Intercept User Movie Detective & Recommender AI Mode
@@ -630,45 +857,50 @@ async def general_message_handler(event):
         is_owner = (event.sender_id == 6641619062)
         for s in res.get('series', [])[:3]:
             btn_text = f"📺 {s['series_title']} ({s['seasons_count']} مواسم)"
+            webapp_btn = build_webapp_button(btn_text, build_media_webapp_url(s['first_id']))
             if is_owner:
                 buttons.append([
-                    Button.inline(btn_text, data=f"series_{s['first_id']}"),
+                    webapp_btn,
                     Button.inline("🔗 نسخ الرابط", data=f"copylink_series_{s['first_id']}")
                 ])
             else:
-                buttons.append([Button.inline(btn_text, data=f"series_{s['first_id']}")])
+                buttons.append([webapp_btn])
 
         for m in res.get('movies', [])[:4]:
             mb = round(m['file_size'] / (1024 * 1024))
             clean_disp = re.sub(r'[*_~`]+', '', m['clean_title']).strip()
+            webapp_btn = build_webapp_button(
+                f"🎬 {clean_disp[:28]} ({m['quality']} | {mb}MB)",
+                build_media_webapp_url(m['id'])
+            )
             if is_owner:
                 buttons.append([
-                    Button.inline(f"🎬 {clean_disp[:28]} ({m['quality']} | {mb}MB)", data=f"movie_{m['id']}"),
+                    webapp_btn,
                     Button.inline("🔗 نسخ الرابط", data=f"copylink_movie_{m['id']}")
                 ])
             else:
-                buttons.append([Button.inline(f"🎬 {clean_disp[:28]} ({m['quality']} | {mb}MB)", data=f"movie_{m['id']}")])
+                buttons.append([webapp_btn])
 
         if res.get('movies') or res.get('series'):
-            reply_text += "\n\n🍿 **العمل متوفر في قنواتنا — اختر للمشاهدة والتحميل فوراً:**"
+            reply_text += "\n\n🍿 **العمل متوفر — اضغط لفتحه داخل تطبيق سينما جيت والموقع:**"
         elif res.get('searched_terms'):
             reply_text += "\n\n⚠️ **هذا العمل غير متوفر حالياً في مكتبة القنوات، وتم تسجيله لإضافته قريباً.**"
 
         buttons.append([Button.inline("❌ خروج من وضع الذكاء الاصطناعي", data="ai_user_exit")])
-        await event.reply(reply_text, buttons=buttons)
+        await safe_reply(event, reply_text, buttons=buttons)
         return
 
     # 3. Handle Russian buttons residue cleanup
-    query = event.text.strip()
+    query = raw_text
     if any(k in query for k in ['Главное', 'пользователя', 'меню', 'пользовател']):
-        await event.reply("✨ تم مسح وتطهير الأزرار القديمة بالكامل.", buttons=Button.clear())
+        await safe_reply(event, "✨ تم مسح وتطهير الأزرار القديمة بالكامل.", buttons=Button.clear())
         return
 
     if len(query) < 2:
-        await event.reply("⚠️ يرجى كتابة حرفين على الأقل للبحث.")
+        await safe_reply(event, "⚠️ يرجى كتابة حرفين على الأقل للبحث.")
         return
 
-    # 4. Instant Search (< 0.5ms)
+    # 4. Instant Search (< 0.5ms) -> Every result opens Mini App WebView URL ONLY
     t0 = time.time()
     results = search_media(query, limit=15)
     series_list = results['series']
@@ -681,9 +913,11 @@ async def general_message_handler(event):
     if not series_list and not movies_list:
         buttons = [
             [Button.inline("🧠 تحليل المشهد بالذكاء الاصطناعي", data="ai_user_start")],
-            [Button.inline("✨ اقتراحات أفلام بالذكاء الاصطناعي", data="ai_user_suggest")]
+            [Button.inline("✨ اقتراحات أفلام بالذكاء الاصطناعي", data="ai_user_suggest")],
+            [build_webapp_button("🚀 تصفح مكتبة سينما جيت 🎬", MINIAPP_URL)]
         ]
-        await event.reply(
+        await safe_reply(
+            event,
             f"❌ لم يتم العثور على نتائج مباشرة لـ: **{query}**\n\n"
             "💡 **هل تشرح مشهداً أو قصة فيلم نسيت اسمه؟**\n"
             "اضغط على زر الذكاء الاصطناعي أدناه وسأتعرف عليه فوراً!",
@@ -693,33 +927,37 @@ async def general_message_handler(event):
 
     buttons = []
     is_owner = (event.sender_id == 6641619062)
-    # 1. Add Series results
+    # 1. Add Series results (Mini App WebView)
     for s in series_list:
         btn_text = f"📺 {s['series_title']} ({s['seasons_count']} مواسم | {s['episodes_count']} حلقة)"
+        webapp_btn = build_webapp_button(btn_text, build_media_webapp_url(s['first_id']))
         if is_owner:
             buttons.append([
-                Button.inline(btn_text, data=f"series_{s['first_id']}"),
+                webapp_btn,
                 Button.inline("🔗 نسخ الرابط", data=f"copylink_series_{s['first_id']}")
             ])
         else:
-            buttons.append([Button.inline(btn_text, data=f"series_{s['first_id']}")])
+            buttons.append([webapp_btn])
 
-    # 2. Add Movie results
+    # 2. Add Movie results (Mini App WebView)
     for m in movies_list:
         mb = round(m['file_size'] / (1024 * 1024))
         clean_disp = re.sub(r'[*_~`]+', '', m['clean_title']).strip()
         btn_text = f"🎬 {clean_disp[:28]} ({m['quality']} | {mb}MB)"
+        webapp_btn = build_webapp_button(btn_text, build_media_webapp_url(m['id']))
         if is_owner:
             buttons.append([
-                Button.inline(btn_text, data=f"movie_{m['id']}"),
+                webapp_btn,
                 Button.inline("🔗 نسخ الرابط", data=f"copylink_movie_{m['id']}")
             ])
         else:
-            buttons.append([Button.inline(btn_text, data=f"movie_{m['id']}")])
+            buttons.append([webapp_btn])
 
     search_time = round((time.time() - t0) * 1000, 1)
-    await event.reply(
-        f"🔎 **نتائج البحث عن:** `{query}`  *(⚡ {search_time}ms)*\nاختر العمل المطلوب لعرض المواسم أو التحميل المباشر:",
+    await safe_reply(
+        event,
+        f"🔎 **نتائج البحث عن:** `{query}`  *(⚡ {search_time}ms)*\n"
+        "اضغط على العمل لفتحه داخل تطبيق سينما جيت والموقع:",
         buttons=buttons
     )
 
@@ -728,27 +966,27 @@ async def general_message_handler(event):
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 @bot.on(events.CallbackQuery(data=b"check_sub"))
 async def check_sub_callback(event):
+    if repository.is_user_blocked(event.sender_id):
+        await safe_answer(event, "🚫 تم تقييد وصول هذا الحساب.", alert=True)
+        return
     is_ok, missing = await admin_handlers.check_user_subscriptions(bot, event.sender_id, force_live=True)
     if is_ok:
         admin_service.mark_user_subscribed(event.sender_id)
-        await event.answer("🎉 تم التحقق من اشتراكك بنجاح!", alert=False)
-        welcome_text = (
-            "أهلاً بك في بوت الأفلام والمسلسلات 🎬🍿\n\n"
-            "أرسل فقط اسم الفيلم أو المسلسل، وسأجلبه لك فوراً للمشاهدة والتحميل!"
-        )
+        await safe_answer(event, "🎉 تم التحقق من اشتراكك بنجاح!", alert=False)
+        welcome_text, welcome_buttons = build_welcome_view()
         try:
             await event.delete()
-            await bot.send_message(event.chat_id, welcome_text)
+            await safe_send_message(event.chat_id, welcome_text, buttons=welcome_buttons)
         except Exception:
             try:
-                await event.edit(welcome_text, buttons=None)
+                await safe_edit(event, welcome_text, buttons=welcome_buttons)
             except Exception:
-                await bot.send_message(event.chat_id, welcome_text)
+                await safe_send_message(event.chat_id, welcome_text, buttons=welcome_buttons)
     else:
-        await event.answer("❌ لم تشترك في كافة القنوات المطلوبة بعد! يرجى الاشتراك في القنوات ثم الضغط مجدداً.", alert=True)
+        await safe_answer(event, "❌ لم تشترك في كافة القنوات المطلوبة بعد! يرجى الاشتراك في القنوات ثم الضغط مجدداً.", alert=True)
         text, buttons = admin_handlers.build_fsub_prompt(missing)
         try:
-            await event.edit(text, buttons=buttons)
+            await safe_edit(event, text, buttons=buttons)
         except Exception:
             pass
 
@@ -758,76 +996,105 @@ async def check_sub_callback(event):
 @bot.on(events.CallbackQuery(pattern=r'^adm_'))
 async def admin_callback_router(event):
     if repository.is_user_blocked(event.sender_id):
-        await event.reply("🚫 عذراً، تم تقييد وصول هذا الحساب للبوت.")
+        await safe_answer(event, "🚫 عذراً، تم تقييد وصول هذا الحساب للبوت.", alert=True)
         return
 
     if not admin_handlers.is_admin(event.sender_id):
-        await event.answer("⚠️ غير مصرح لك بالوصول.", alert=True)
+        await safe_answer(event, "⚠️ غير مصرح لك بالوصول.", alert=True)
         return
 
     data = event.data.decode('utf-8')
+
+    # Granular RBAC check by callback action
+    required_perm = None
+    if data in ("adm_stats_menu", "adm_top_menu") or data.startswith(("adm_stat_", "adm_top_movies_", "adm_top_series_")):
+        required_perm = "stats.read"
+    elif data.startswith("adm_fsub_"):
+        required_perm = "fsub.manage"
+    elif data.startswith("adm_bcast_"):
+        required_perm = "notifications.manage"
+    elif data in ("adm_ai_set_key", "adm_ai_test_key"):
+        required_perm = "admin.key"
+
+    if required_perm and not admin_handlers.has_admin_permission(event.sender_id, required_perm):
+        await safe_answer(event, "⚠️ لا تملك الصلاحية الكافية لهذا الإجراء.", alert=True)
+        return
+
     try:
         if data == "adm_main":
+            admin_handlers.ADMIN_STATES.pop(event.sender_id, None)
             ai_service.set_admin_ai_mode(event.sender_id, False)
-            text = admin_handlers.get_main_menu_text()
+            text = admin_handlers.get_main_menu_text(event.sender_id)
             buttons = admin_handlers.get_main_menu_buttons()
-            try:
-                await event.edit(text, buttons=buttons)
-            except Exception:
-                pass
+            await safe_edit(event, text, buttons=buttons)
             await safe_answer(event, "تم تحديث اللوحة ✅")
 
         elif data == "adm_close":
-            await event.delete()
+            await safe_answer(event)
+            try:
+                await event.delete()
+            except Exception:
+                pass
 
         elif data == "adm_stats_menu":
-            await event.edit(
+            await safe_edit(
+                event,
                 "📊 **قسم الإحصائيات الدقيقة**\n━━━━━━━━━━━━━━━━━━━━━\nاختر الفترة الزمنية التي تريد عرض تفاصيلها:",
                 buttons=admin_handlers.get_stats_menu_buttons()
             )
+            await safe_answer(event)
 
         elif data.startswith("adm_stat_"):
             period = data.replace("adm_stat_", "")
+            if period not in ("today", "week", "month", "year", "all"):
+                await safe_answer(event, "⚠️ فترة غير صالحة.", alert=True)
+                return
             text, buttons = admin_handlers.get_period_stats_view(period)
-            await event.edit(text, buttons=buttons)
+            await safe_edit(event, text, buttons=buttons)
+            await safe_answer(event)
 
         elif data == "adm_top_menu":
-            await event.edit(
+            await safe_edit(
+                event,
                 "🔝 **قائمة الأعمال الأكثر طلباً وبحثاً**\n━━━━━━━━━━━━━━━━━━━━━\nاختر نوع الأعمال لعرض توب 50:",
                 buttons=admin_handlers.get_top_menu_buttons()
             )
+            await safe_answer(event)
 
         elif data.startswith("adm_top_movies_"):
             page = int(data.split("_")[-1])
             text, buttons = admin_handlers.get_top_movies_view(page)
-            await event.edit(text, buttons=buttons)
+            await safe_edit(event, text, buttons=buttons)
+            await safe_answer(event)
 
         elif data.startswith("adm_top_series_"):
             page = int(data.split("_")[-1])
             text, buttons = admin_handlers.get_top_series_view(page)
-            await event.edit(text, buttons=buttons)
+            await safe_edit(event, text, buttons=buttons)
+            await safe_answer(event)
 
         elif data == "adm_fsub_menu":
             text, buttons = admin_handlers.get_fsub_view()
-            await event.edit(text, buttons=buttons)
+            await safe_edit(event, text, buttons=buttons)
+            await safe_answer(event)
 
         elif data == "adm_fsub_toggle":
             is_on = admin_service.toggle_force_sub()
             st = "تفعيل 🟢" if is_on else "تعطيل 🔴"
-            await event.answer(f"تم {st} الاشتراك الإجباري!", alert=True)
+            await safe_answer(event, f"تم {st} الاشتراك الإجباري!", alert=True)
             text, buttons = admin_handlers.get_fsub_view()
-            await event.edit(text, buttons=buttons)
+            await safe_edit(event, text, buttons=buttons)
 
         elif data == "adm_fsub_reset":
             admin_service.reset_all_users_subscription()
-            await event.answer("🔄 تم تصفير كاش اشتراك جميع المستخدمين بنجاح! سيتوجب عليهم التحقق مجدداً.", alert=True)
+            await safe_answer(event, "🔄 تم تصفير كاش اشتراك جميع المستخدمين بنجاح! سيتوجب عليهم التحقق مجدداً.", alert=True)
 
         elif data.startswith("adm_fsub_del_"):
             ch_id = int(data.replace("adm_fsub_del_", ""))
             admin_service.delete_mandatory_channel(ch_id)
-            await event.answer("🗑️ تم حذف جهة الاشتراك بنجاح!", alert=True)
+            await safe_answer(event, "🗑️ تم حذف جهة الاشتراك بنجاح!", alert=True)
             text, buttons = admin_handlers.get_fsub_view()
-            await event.edit(text, buttons=buttons)
+            await safe_edit(event, text, buttons=buttons)
 
         elif data == "adm_fsub_add":
             text = (
@@ -843,63 +1110,78 @@ async def admin_callback_router(event):
                 ],
                 [Button.inline("❌ إلغاء", data="adm_fsub_menu")]
             ]
-            await event.edit(text, buttons=buttons)
+            await safe_edit(event, text, buttons=buttons)
+            await safe_answer(event)
 
         elif data.startswith("adm_fsub_t_"):
             ch_type = data.replace("adm_fsub_t_", "")
+            if ch_type not in ("channel", "group", "bot"):
+                await safe_answer(event, "⚠️ نوع غير صالح.", alert=True)
+                return
             type_names = {'channel': 'القناة', 'group': 'القروب', 'bot': 'البوت'}
             admin_handlers.ADMIN_STATES[event.sender_id] = {
                 'action': 'fsub_add_title',
                 'type': ch_type
             }
-            await event.edit(
+            await safe_edit(
+                event,
                 f"✏️ **أرسل الآن اسم {type_names.get(ch_type, 'الجهة')}** الذي سيظهر للمستخدمين في الأزرار (مثال: قناة الأفلام الرسمية):\n\n"
                 "• للإلغاء في أي وقت، أرسل `/cancel`."
             )
+            await safe_answer(event)
 
         elif data == "adm_bcast_menu":
             text, buttons = admin_handlers.get_bcast_menu_view()
-            await event.edit(text, buttons=buttons)
+            await safe_edit(event, text, buttons=buttons)
+            await safe_answer(event)
 
         elif data == "adm_bcast_start":
             admin_handlers.ADMIN_STATES[event.sender_id] = {'action': 'broadcast_await_msg'}
-            await event.edit(
+            await safe_edit(
+                event,
                 "📢 **أرسل الآن الرسالة أو الوسائط التي تريد إذاعتها لجميع المستخدمين:**\n\n"
                 "• يمكنك إرسال: نص، صورة، فيديو، ملف، أو إعادة توجيه (Forward).\n"
                 "• للإلغاء في أي وقت، أرسل `/cancel`."
             )
+            await safe_answer(event)
 
         elif data == "adm_bcast_confirm":
             state = admin_handlers.ADMIN_STATES.get(event.sender_id)
             if not state or state.get('action') != 'broadcast_confirm':
-                await event.answer("⚠️ لا توجد إذاعة جاهزة للتأكيد.", alert=True)
+                await safe_answer(event, "⚠️ لا توجد إذاعة جاهزة للتأكيد.", alert=True)
                 return
             source_msg = state['msg']
             del admin_handlers.ADMIN_STATES[event.sender_id]
-            await event.delete()
+            await safe_answer(event, "🚀 تم بدء الإذاعة...")
+            try:
+                await event.delete()
+            except Exception:
+                pass
             user_ids = admin_service.get_all_user_ids()
             asyncio.create_task(admin_handlers.run_broadcast(bot, event.chat_id, source_msg, user_ids))
 
         elif data == "adm_bcast_cancel":
-            if event.sender_id in admin_handlers.ADMIN_STATES:
-                del admin_handlers.ADMIN_STATES[event.sender_id]
-            await event.answer("تم إلغاء الإذاعة.", alert=True)
+            admin_handlers.ADMIN_STATES.pop(event.sender_id, None)
+            await safe_answer(event, "تم إلغاء الإذاعة.", alert=True)
             text, buttons = admin_handlers.get_bcast_menu_view()
-            await event.edit(text, buttons=buttons)
+            await safe_edit(event, text, buttons=buttons)
 
         elif data == "adm_ai_settings":
             text, buttons = admin_handlers.get_ai_settings_view()
-            await event.edit(text, buttons=buttons)
+            await safe_edit(event, text, buttons=buttons)
+            await safe_answer(event)
 
         elif data == "adm_ai_set_key":
             admin_handlers.ADMIN_STATES[event.sender_id] = {'action': 'ai_await_key'}
-            await event.edit(
+            await safe_edit(
+                event,
                 "✏️ **أرسل الآن مفتاح الـ API الخاص بك في رسالة:**\n\n"
                 "• يدعم جميع أنواع مفاتيح Google Gemini (الحديثة `AQ....` والسابقة `AIzaSy...`).\n"
                 "• يدعم أيضاً مفاتيح OpenRouter و Groq و DeepSeek و OpenAI و Anthropic.\n"
                 "• مزود بنظام تعزيز ذكي (AI Booster) لتقوية أي نموذج تلقائياً!\n"
                 "• للإلغاء في أي وقت، أرسل `/cancel`."
             )
+            await safe_answer(event)
 
         elif data == "adm_ai_test_key":
             key = ai_service.get_ai_api_key()
@@ -911,14 +1193,16 @@ async def admin_callback_router(event):
             if ok:
                 await safe_answer(event, "✅ الاتصال ناجح ومفتاح الذكاء الاصطناعي يعمل بكفاءة 100%!", alert=True)
                 text, buttons = admin_handlers.get_ai_settings_view()
-                await event.edit(text, buttons=buttons)
+                await safe_edit(event, text, buttons=buttons)
             else:
-                await safe_answer(event, f"❌ فشل الاختبار: {msg[:100]}", alert=True)
+                safe_msg = security_service.mask_secret(str(msg))[:100]
+                await safe_answer(event, f"❌ فشل الاختبار: {safe_msg}", alert=True)
 
         elif data == "adm_ai_chat":
             ai_service.set_admin_ai_mode(event.sender_id, True)
             text, buttons = admin_handlers.get_admin_ai_chat_view()
-            await event.edit(text, buttons=buttons)
+            await safe_edit(event, text, buttons=buttons)
+            await safe_answer(event)
 
         elif data == "adm_ai_reset_mem":
             ai_service.clear_admin_ai_session(event.sender_id)
@@ -926,12 +1210,15 @@ async def admin_callback_router(event):
 
         elif data == "adm_ai_exit":
             ai_service.set_admin_ai_mode(event.sender_id, False)
-            text = admin_handlers.get_main_menu_text()
+            text = admin_handlers.get_main_menu_text(event.sender_id)
             buttons = admin_handlers.get_main_menu_buttons()
-            await event.edit(text, buttons=buttons)
+            await safe_edit(event, text, buttons=buttons)
+            await safe_answer(event)
+        else:
+            await safe_answer(event, "⚠️ إجراء غير معروف.", alert=True)
     except Exception as e:
-        print(f"admin_callback_router error on {data}: {e}", flush=True)
-        await safe_answer(event, f"⚠️ خطأ: {e}", alert=True)
+        print(f"admin_callback_router error on {data}: {security_service.mask_secret(str(e))}", flush=True)
+        await safe_answer(event, "⚠️ حدث خطأ أثناء تنفيذ العملية، يرجى المحاولة مجدداً.", alert=True)
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 # 5.5 USER AI CALLBACK ROUTER
@@ -939,10 +1226,9 @@ async def admin_callback_router(event):
 @bot.on(events.CallbackQuery(pattern=r'^ai_user_'))
 async def ai_user_callback_handler(event):
     data = event.data.decode('utf-8')
-    await safe_answer(event)
 
     if repository.is_user_blocked(event.sender_id):
-        await event.reply("🚫 عذراً، تم تقييد وصول هذا الحساب للبوت.")
+        await safe_answer(event, "🚫 عذراً، تم تقييد وصول هذا الحساب للبوت.", alert=True)
         return
 
     if not admin_handlers.is_admin(event.sender_id):
@@ -951,12 +1237,13 @@ async def ai_user_callback_handler(event):
             await safe_answer(event, "⚠️ يجب عليك الاشتراك في القنوات أولاً للمتابعة!", alert=True)
             text, buttons = admin_handlers.build_fsub_prompt(missing)
             try:
-                await bot.send_message(event.chat_id, text, buttons=buttons)
+                await safe_send_message(event.chat_id, text, buttons=buttons)
             except Exception:
                 pass
             return
 
     if data == "ai_user_start":
+        await safe_answer(event)
         ai_service.set_user_ai_mode(event.sender_id, True)
         text = (
             "🧠 **المساعد السينمائي الذكي 🎬**\n"
@@ -969,11 +1256,12 @@ async def ai_user_callback_handler(event):
         )
         buttons = [[Button.inline("❌ خروج من وضع الذكاء الاصطناعي", data="ai_user_exit")]]
         try:
-            await event.edit(text, buttons=buttons)
+            await safe_edit(event, text, buttons=buttons)
         except Exception:
-            await bot.send_message(event.chat_id, text, buttons=buttons)
+            await safe_send_message(event.chat_id, text, buttons=buttons)
 
     elif data == "ai_user_suggest":
+        await safe_answer(event)
         ai_service.set_user_ai_mode(event.sender_id, True)
         text = (
             "✨ **الترشيحات السينمائية الذكية 🍿**\n"
@@ -985,17 +1273,17 @@ async def ai_user_callback_handler(event):
         )
         buttons = [[Button.inline("❌ خروج من وضع الذكاء الاصطناعي", data="ai_user_exit")]]
         try:
-            await event.edit(text, buttons=buttons)
+            await safe_edit(event, text, buttons=buttons)
         except Exception:
-            await bot.send_message(event.chat_id, text, buttons=buttons)
+            await safe_send_message(event.chat_id, text, buttons=buttons)
 
     elif data == "ai_user_exit":
         ai_service.set_user_ai_mode(event.sender_id, False)
         await safe_answer(event, "تم الخروج من وضع الذكاء الاصطناعي.")
         try:
-            await event.edit("🔍 اكتب اسم أي فيلم أو مسلسل في الشات للبحث العادي:")
+            await safe_edit(event, "🔍 اكتب اسم أي فيلم أو مسلسل في الشات للبحث العادي:")
         except Exception:
-            await bot.send_message(event.chat_id, "🔍 اكتب اسم أي فيلم أو مسلسل في الشات للبحث العادي:")
+            await safe_send_message(event.chat_id, "🔍 اكتب اسم أي فيلم أو مسلسل في الشات للبحث العادي:")
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 # 6. SERIES SEASONS & EPISODES BROWSING
@@ -1005,10 +1293,12 @@ def build_series_seasons_view(item_id: int, is_owner: bool = False):
     if not item:
         return None, None
 
-    series_title = item['series_title']
+    series_title = item.get('series_title') or item.get('clean_title') or 'مسلسل'
     seasons = get_series_seasons(series_title)
 
-    season_buttons = []
+    season_buttons = [
+        [build_webapp_button("📺 فتح المسلسل في سينما جيت", build_media_webapp_url(item_id))]
+    ]
     row_btns = []
     for s in seasons:
         row_btns.append(Button.inline(f"الموسم {s}", data=f"season_{item_id}_{s}"))
@@ -1027,7 +1317,7 @@ def build_series_seasons_view(item_id: int, is_owner: bool = False):
         f"📺 **{series_title}**\n"
         f"━━━━━━━━━━━━━━━━━━━━━\n"
         f"• عدد المواسم المتوفرة: **{len(seasons)}**\n"
-        f"• اختر الموسم المطلوب لعرض حلقاته:"
+        f"• المشاهدة والتنزيل متاحان حصرياً داخل تطبيق سينما جيت والموقع، أو اختر موسماً أدناه:"
     )
     return text, season_buttons
 
@@ -1035,47 +1325,48 @@ async def display_series_by_id(chat_id, item_id, reply_to=None):
     is_owner = (chat_id == 6641619062)
     text, buttons = build_series_seasons_view(item_id, is_owner=is_owner)
     if not text:
-        await bot.send_message(chat_id, "⚠️ المسلسل غير متوفر.", reply_to=reply_to)
+        await safe_send_message(chat_id, "⚠️ المسلسل غير متوفر.", reply_to=reply_to)
         return
-    await bot.send_message(chat_id, text, buttons=buttons, reply_to=reply_to)
+    await safe_send_message(chat_id, text, buttons=buttons, reply_to=reply_to)
 
 @bot.on(events.CallbackQuery(pattern=r'^series_(\d+)'))
 async def series_card_handler(event):
     admin_service.mark_user_interacted(event.sender_id)
     if repository.is_user_blocked(event.sender_id):
-        await event.reply("🚫 عذراً، تم تقييد وصول هذا الحساب للبوت.")
+        await safe_answer(event, "🚫 عذراً، تم تقييد وصول هذا الحساب للبوت.", alert=True)
         return
 
     if not admin_handlers.is_admin(event.sender_id):
         is_ok, missing = await admin_handlers.check_user_subscriptions(bot, event.sender_id)
         if not is_ok:
-            await event.answer("⚠️ يجب عليك الاشتراك في القنوات أولاً للمتابعة!", alert=True)
+            await safe_answer(event, "⚠️ يجب عليك الاشتراك في القنوات أولاً للمتابعة!", alert=True)
             text, buttons = admin_handlers.build_fsub_prompt(missing)
-            await bot.send_message(event.chat_id, text, buttons=buttons)
+            await safe_send_message(event.chat_id, text, buttons=buttons)
             return
 
     item_id = int(event.pattern_match.group(1))
     is_owner = (event.sender_id == 6641619062)
     text, buttons = build_series_seasons_view(item_id, is_owner=is_owner)
     if not text:
-        await event.answer("⚠️ المسلسل غير متوفر.", alert=True)
+        await safe_answer(event, "⚠️ المسلسل غير متوفر.", alert=True)
         return
 
-    await event.edit(text, buttons=buttons)
+    await safe_answer(event)
+    await safe_edit(event, text, buttons=buttons)
 
 @bot.on(events.CallbackQuery(pattern=r'^season_(\d+)_(\d+)'))
 async def season_episodes_handler(event):
     admin_service.mark_user_interacted(event.sender_id)
     if repository.is_user_blocked(event.sender_id):
-        await event.reply("🚫 عذراً، تم تقييد وصول هذا الحساب للبوت.")
+        await safe_answer(event, "🚫 عذراً، تم تقييد وصول هذا الحساب للبوت.", alert=True)
         return
 
     if not admin_handlers.is_admin(event.sender_id):
         is_ok, missing = await admin_handlers.check_user_subscriptions(bot, event.sender_id)
         if not is_ok:
-            await event.answer("⚠️ يجب عليك الاشتراك في القنوات أولاً للمتابعة!", alert=True)
+            await safe_answer(event, "⚠️ يجب عليك الاشتراك في القنوات أولاً للمتابعة!", alert=True)
             text, buttons = admin_handlers.build_fsub_prompt(missing)
-            await bot.send_message(event.chat_id, text, buttons=buttons)
+            await safe_send_message(event.chat_id, text, buttons=buttons)
             return
 
     item_id = int(event.pattern_match.group(1))
@@ -1083,22 +1374,22 @@ async def season_episodes_handler(event):
 
     item = get_media_item_by_id(item_id)
     if not item:
-        await event.answer("⚠️ حدث خطأ.", alert=True)
+        await safe_answer(event, "⚠️ حدث خطأ.", alert=True)
         return
 
-    series_title = item['series_title']
+    series_title = item.get('series_title') or item.get('clean_title') or 'مسلسل'
     episodes = get_season_episodes(series_title, season_num)
 
     if not episodes:
-        await event.answer("لا توجد حلقات مسجلة لهذا الموسم حالياً.", alert=True)
+        await safe_answer(event, "لا توجد حلقات مسجلة لهذا الموسم حالياً.", alert=True)
         return
 
     episode_buttons = []
     row_btns = []
     for ep in episodes:
-        ep_text = f"الحلقة {ep['episode_num']}"
-        row_btns.append(Button.inline(ep_text, data=f"play_ep_{ep['id']}"))
-        if len(row_btns) == 3:
+        ep_text = f"🎬 الحلقة {ep['episode_num']}"
+        row_btns.append(build_webapp_button(ep_text, build_media_webapp_url(ep['id'], is_episode=True)))
+        if len(row_btns) == 2:
             episode_buttons.append(row_btns)
             row_btns = []
     if row_btns:
@@ -1106,15 +1397,16 @@ async def season_episodes_handler(event):
 
     episode_buttons.append([
         Button.inline("قائمة المواسم", data=f"series_{item_id}"),
-        Button.inline("القائمة الرئيسية", data="back_search")
+        Button.inline("القائمة الرئيسية", data="back_home")
     ])
 
     text = (
         f"📺 **{series_title}**\n"
         f"━━━━━━━━━━━━━━━━━━━━━\n"
-        f"📍 **الموسم {season_num} — اختر الحلقة المناسبة :**"
+        f"📍 **الموسم {season_num} — اضغط على الحلقة لفتحها في تطبيق سينما جيت:**"
     )
-    await event.edit(text, buttons=episode_buttons)
+    await safe_answer(event)
+    await safe_edit(event, text, buttons=episode_buttons)
 
 async def deliver_episode_by_id(chat_id, ep_id, callback_event=None, reply_to=None):
     admin_service.mark_user_interacted(chat_id)
@@ -1126,73 +1418,37 @@ async def deliver_episode_by_id(chat_id, ep_id, callback_event=None, reply_to=No
         is_ok, missing = await admin_handlers.check_user_subscriptions(bot, chat_id, force_live=True)
         if not is_ok:
             if callback_event:
-                await callback_event.answer("⚠️ يجب عليك الاشتراك في القنوات والقروبات المطلوبة أولاً للمتابعة!", alert=True)
+                await safe_answer(callback_event, "⚠️ يجب عليك الاشتراك في القنوات والقروبات المطلوبة أولاً للمتابعة!", alert=True)
             text, buttons = admin_handlers.build_fsub_prompt(missing)
-            await bot.send_message(chat_id, text, buttons=buttons)
+            await safe_send_message(chat_id, text, buttons=buttons)
             return
 
     item = get_media_item_by_id(ep_id)
     if not item:
         if callback_event:
-            await callback_event.answer("⚠️ الحلقة غير متوفرة.", alert=True)
+            await safe_answer(callback_event, "⚠️ الحلقة غير متوفرة.", alert=True)
         elif reply_to:
-            await bot.send_message(chat_id, "⚠️ الحلقة غير متوفرة.", reply_to=reply_to)
+            await safe_send_message(chat_id, "⚠️ الحلقة غير متوفرة.", reply_to=reply_to)
         return
 
-    if callback_event:
-        await callback_event.answer("⏳ جاري تحضير الحلقة...")
-
-    status_msg = await bot.send_message(chat_id, "⏳ جاري تجهيز الحلقة وإرسالها إليك...", reply_to=reply_to)
-
+    is_owner = (chat_id == 6641619062)
+    text, buttons = build_media_webapp_card(item, is_episode=True, is_owner=is_owner)
     next_ep = get_next_episode(item['series_title'], item['season_num'], item['episode_num'])
-    buttons = []
     if next_ep:
-        buttons.append([Button.inline("الحلقة التالية ▶️", data=f"play_ep_{next_ep['id']}")])
-    nav_row = [
+        buttons.append([build_webapp_button("الحلقة التالية ▶️", build_media_webapp_url(next_ep['id'], is_episode=True))])
+    buttons.append([
         Button.inline("قائمة الحلقات", data=f"season_{item['id']}_{item['season_num']}"),
         Button.inline("قائمة المواسم", data=f"series_{item['id']}")
-    ]
-    if chat_id == 6641619062:
-        nav_row.append(Button.inline("🔗 نسخ رابط الحلقة", data=f"copylink_ep_{item['id']}"))
-    buttons.append(nav_row)
+    ])
 
-    try:
-        target_msg_id = item.get('target_msg_id')
-        if not target_msg_id:
-            await status_msg.edit("⚠️ الحلقة قيد التجهيز والنقل، يرجى المحاولة بعد قليل.")
-            return
-
-        candidate_peers = get_channel_peers_for_item(item)
-        storage_msg = None
-        for peer in candidate_peers:
-            try:
-                storage_msg = await bot.get_messages(peer, ids=target_msg_id)
-                if storage_msg and storage_msg.media:
-                    break
-            except Exception:
-                pass
-
-        if storage_msg and storage_msg.media:
-            if not verify_content_integrity(item, storage_msg):
-                print(f"⚠️ Content Integrity Mismatch for series ep #{item['id']} ({item.get('series_title')}) vs storage msg #{target_msg_id}")
-                await status_msg.edit("⚠️ جاري تحديث بيانات هذه الحلقة لضمان دقة المحتوى 100%، يرجى المحاولة بعد قليل.")
-                return
-
-            caption = format_caption(item, storage_msg=storage_msg)
-            await bot.send_file(
-                chat_id,
-                storage_msg.media,
-                caption=caption,
-                supports_streaming=True,
-                buttons=buttons
-            )
-            admin_service.log_delivery(chat_id, item['id'], 'series', item['series_title'])
-            await status_msg.delete()
-        else:
-            await status_msg.edit("⚠️ تعذر إرسال الفيديو من القناة الرئيسية.")
-    except Exception as e:
-        print(f"Delivery episode error: {security_service.mask_secret(str(e))}")
-        await status_msg.edit("⚠️ عذراً، تعذر تجهيز الحلقة حالياً. يرجى المحاولة بعد قليل.")
+    if callback_event:
+        await safe_answer(callback_event)
+        try:
+            await safe_edit(callback_event, text, buttons=buttons)
+        except Exception:
+            await safe_send_message(chat_id, text, buttons=buttons)
+    else:
+        await safe_send_message(chat_id, text, buttons=buttons, reply_to=reply_to)
 
 @bot.on(events.CallbackQuery(pattern=r'^play_ep_(\d+)'))
 async def play_episode_handler(event):
@@ -1200,7 +1456,7 @@ async def play_episode_handler(event):
     await deliver_episode_by_id(event.chat_id, ep_id, callback_event=event)
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-# 7. MOVIE DELIVERY
+# 7. MOVIE MINI APP CARD REDIRECT (NO DIRECT FILE DELIVERY)
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 async def deliver_movie_by_id(chat_id, movie_id, callback_event=None, reply_to=None):
     admin_service.mark_user_interacted(chat_id)
@@ -1212,18 +1468,18 @@ async def deliver_movie_by_id(chat_id, movie_id, callback_event=None, reply_to=N
         is_ok, missing = await admin_handlers.check_user_subscriptions(bot, chat_id, force_live=True)
         if not is_ok:
             if callback_event:
-                await callback_event.answer("⚠️ يجب عليك الاشتراك في القنوات والقروبات المطلوبة أولاً للمتابعة!", alert=True)
+                await safe_answer(callback_event, "⚠️ يجب عليك الاشتراك في القنوات والقروبات المطلوبة أولاً للمتابعة!", alert=True)
             text, buttons = admin_handlers.build_fsub_prompt(missing)
-            await bot.send_message(chat_id, text, buttons=buttons)
+            await safe_send_message(chat_id, text, buttons=buttons)
             return
 
     item = get_media_item_by_id(movie_id)
 
     if not item:
         if callback_event:
-            await callback_event.answer("⚠️ الفيلم غير متوفر.", alert=True)
+            await safe_answer(callback_event, "⚠️ الفيلم غير متوفر.", alert=True)
         elif reply_to:
-            await bot.send_message(chat_id, "⚠️ الفيلم غير متوفر.", reply_to=reply_to)
+            await safe_send_message(chat_id, "⚠️ الفيلم غير متوفر.", reply_to=reply_to)
         return
 
     # Auto-route if item is actually a series or episode
@@ -1234,61 +1490,21 @@ async def deliver_movie_by_id(chat_id, movie_id, callback_event=None, reply_to=N
             await display_series_by_id(chat_id, movie_id, reply_to=reply_to)
         return
 
+    is_owner = (chat_id == 6641619062)
+    text, buttons = build_media_webapp_card(item, is_episode=False, is_owner=is_owner)
     if callback_event:
-        await callback_event.answer("⏳ جاري إرسال الفيلم فوراً...")
-
-    try:
-        target_msg_id = item.get('target_msg_id')
-        if not target_msg_id or target_msg_id <= 0:
-            if callback_event:
-                await callback_event.answer("⚠️ الفيلم قيد التجهيز والنقل، يرجى المحاولة بعد قليل.", alert=True)
-            elif reply_to:
-                await bot.send_message(chat_id, "⚠️ الفيلم قيد التجهيز والنقل، يرجى المحاولة بعد قليل.", reply_to=reply_to)
-            return
-
-        candidate_peers = get_channel_peers_for_item(item)
-        storage_msg = None
-        for peer in candidate_peers:
-            try:
-                storage_msg = await bot.get_messages(peer, ids=target_msg_id)
-                if storage_msg and storage_msg.media:
-                    break
-            except Exception:
-                pass
-
-        if storage_msg and storage_msg.media:
-            if not verify_content_integrity(item, storage_msg):
-                print(f"⚠️ Content Integrity Mismatch for movie #{item['id']} ({item.get('clean_title')}) vs storage msg #{target_msg_id}")
-                msg_fail = "⚠️ جاري تحديث بيانات هذا الفيلم لضمان دقة المحتوى 100%، يرجى المحاولة بعد قليل."
-                if callback_event:
-                    await callback_event.answer(msg_fail, alert=True)
-                elif reply_to:
-                    await bot.send_message(chat_id, msg_fail, reply_to=reply_to)
-                return
-
-            caption = format_caption(item, storage_msg=storage_msg)
-            dl_buttons = []
-            if chat_id == 6641619062:
-                dl_buttons.append([Button.inline("🔗 نسخ رابط الفيلم المباشر", data=f"copylink_movie_{item['id']}")])
-
-            await bot.send_file(
-                chat_id,
-                storage_msg.media,
-                caption=caption,
-                supports_streaming=True,
-                buttons=dl_buttons if dl_buttons else None
-            )
-            admin_service.log_delivery(chat_id, item['id'], 'movie', item['clean_title'])
-        else:
-            await bot.send_message(chat_id, "⚠️ تعذر جلب ملف الفيلم من القناة الرئيسية.", reply_to=reply_to)
-    except Exception as e:
-        print(f"Delivery error: {security_service.mask_secret(str(e))}")
-        await bot.send_message(chat_id, "⚠️ عذراً، تعذر إرسال الفيلم حالياً. يرجى المحاولة بعد قليل.", reply_to=reply_to)
+        await safe_answer(callback_event)
+        try:
+            await safe_edit(callback_event, text, buttons=buttons)
+        except Exception:
+            await safe_send_message(chat_id, text, buttons=buttons)
+    else:
+        await safe_send_message(chat_id, text, buttons=buttons, reply_to=reply_to)
 
 @bot.on(events.CallbackQuery(pattern=r'^copylink_(?:(movie|series|ep)_)?(\d+)'))
 async def copy_link_handler(event):
     if event.sender_id != 6641619062:
-        await event.answer("⚠️ هذه الميزة مخصصة للمطور فقط.", alert=True)
+        await safe_answer(event, "⚠️ هذه الميزة مخصصة للمطور فقط.", alert=True)
         return
 
     explicit_type = event.pattern_match.group(1)
@@ -1338,14 +1554,15 @@ async def copy_link_handler(event):
         [Button.inline("❌ إغلاق", data="adm_close")]
     ]
 
-    await event.reply(
+    await safe_reply(
+        event,
         f"🔗 **{header}**\n\n"
         f"{card_content}\n"
         f"📌 **الرابط:**\n`{link}`\n\n"
         f"*(اضغط على الرابط أعلاه لنسخه فوراً أو اضغط زر المشاركة أدناه)*",
         buttons=buttons
     )
-    await event.answer(alert_msg)
+    await safe_answer(event, alert_msg)
 
 @bot.on(events.CallbackQuery(pattern=r'^movie_(\d+)'))
 async def play_movie_handler(event):
@@ -1354,7 +1571,8 @@ async def play_movie_handler(event):
 
 @bot.on(events.CallbackQuery(pattern=r'^back_search'))
 async def back_search_handler(event):
-    await event.edit("🔍 اكتب اسم أي فيلم أو مسلسل في الشات للبحث:")
+    await safe_answer(event)
+    await safe_edit(event, "🔍 اكتب اسم أي فيلم أو مسلسل في الشات للبحث:")
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 # 8. MAIN ENTRY POINT WITH RECONNECT RESILIENCE
@@ -1371,6 +1589,7 @@ async def main(state_dict: dict = None):
                         {'command': 'app', 'description': 'فتح تطبيق سينما جيت 📱'},
                         {'command': 'ai', 'description': 'باحث المشاهد بالذكاء الاصطناعي 🧠'},
                         {'command': 'settings', 'description': 'إعدادات الحساب والتنبيهات ⚙️'},
+                        {'command': 'about', 'description': 'عن المنصة والإحصائيات ℹ️'},
                         {'command': 'help', 'description': 'المساعدة والدعم الفني 💬'}
                     ]
                 }

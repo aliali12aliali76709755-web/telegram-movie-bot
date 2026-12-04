@@ -154,6 +154,7 @@ def init_db():
 
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_title ON media_items(clean_title);")
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_series ON media_items(series_title, season_num, episode_num);")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_is_series_title ON media_items(is_series, series_title);")
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_transferred ON media_items(is_transferred);")
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_rating ON media_items(rating DESC);")
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_year ON media_items(release_year DESC);")
@@ -287,6 +288,84 @@ def init_db():
     conn.commit()
     conn.close()
 
+_DISPLAY_EMOJI_RE = re.compile(
+    r'[\u2600-\u27bf\u2300-\u23ff\U0001f1e0-\U0001faff\U00010000-\U0010ffff]+'
+)
+_DISPLAY_QUALITY_RE = re.compile(
+    r'\b(?:1080p|720p|480p|360p|240p|4k|2160p|bluray|blu-ray|web-dl|webdl|webrip|hdrip|brrip|dvdrip|x264|x265|hevc|aac)\b',
+    re.I,
+)
+_DISPLAY_SPAM_TAG_RE = re.compile(
+    r'\[[^\]]*(?:@|UCVERSE|DAMIEN|Fasel|EgyBest|MyCima|WeCima|ArabSeed|Cima4U|\*+)[^\]]*\]|\[\s*\]',
+    re.I,
+)
+_DESC_SPAM_RE = re.compile(
+    r'(?:https?://\S+|\bt\.me/\S+|\bwww\.[a-z0-9.-]+\.[a-z]{2,}\S*|@\w+|(?:FaselHD|فاصل\s*إعلاني|فاصل\s*اتش\s*دي|ايجي\s*بست|ماي\s*سيما|وي\s*سيما|لمشاهدة\s+أحدث\s+الأفلام|لمشاهدة\s+احدث\s+الافلام)[^.\n]*)',
+    re.I,
+)
+
+
+def clean_display_title(raw_title: str) -> str:
+    if not raw_title:
+        return ""
+    text = str(raw_title).strip()
+    text = _DISPLAY_EMOJI_RE.sub(' ', text)
+    text = re.sub(r'\*{2,}', lambda m: m.group(0) if len(m.group(0)) == 3 and re.search(r'[A-Za-z]\*{3}[A-Za-z]', text) else ' ', text)
+    text = text.replace('__', ' ').replace('`', ' ')
+    text = _DISPLAY_SPAM_TAG_RE.sub(' ', text)
+    text = re.sub(r'[\[\(]\s*$', ' ', text)
+    text = re.sub(r'@\w+', ' ', text)
+    text = re.sub(r'https?://\S+', ' ', text)
+    text = re.sub(r'^\s*\d{1,3}\.\s+(?=[A-Za-z\u0600-\u06FF])', '', text)
+    if '.' in text and text.count('.') >= 2:
+        text = re.sub(r'(?<=[A-Za-z0-9])\.(?=[A-Za-z0-9])', ' ', text)
+    text = text.replace('_', ' ')
+    text = _DISPLAY_QUALITY_RE.sub(' ', text)
+    text = re.sub(r'\s*(?:مترجم(?:ة)?|مدبلج(?:ة)?|كامل(?:ة)?|#?جودة|اون\s*لاين|اونلاين|حصريا|حصري)\b', ' ', text, flags=re.I)
+    for _ in range(3):
+        stripped = re.sub(
+            r'^(?:فيلم|فلم|مسلسل|سلسلة|انمي|أنمي|كرتون|مشاهدة|تحميل)\s*(?:كوري|تركي|أجنبي|اجنبي|عربي|هندي|كرتون|أنمي|انمي)?\s*[:\-–—]?\s*',
+            '',
+            text.strip(),
+            flags=re.I,
+        )
+        if stripped == text.strip():
+            break
+        text = stripped
+    text = re.sub(r'\s*\|\|\s*', ' ', text)
+    text = re.sub(r'["“”]+', ' ', text)
+    return re.sub(r'\s+', ' ', text).strip(' -|:.,')
+
+
+def clean_series_name(raw_series: str) -> str:
+    text = clean_display_title(raw_series)
+    if not text:
+        return ""
+    text = re.sub(
+        r'(?:\||\-|:)?\s*(?:الموسم|Season|S)\s*(?:الاول|الأول|الثاني|الثالث|الرابع|الخامس|السادس|\d+).*$',
+        '',
+        text,
+        flags=re.I,
+    )
+    text = re.sub(
+        r'(?:\||\-|:)?\s*(?:الحلقة|حلقة|EP\.?|Episode)\s*(?:الاولى|الأولى|الثانية|الثالثة|الرابعة|الخامسة|\d+).*$',
+        '',
+        text,
+        flags=re.I,
+    )
+    text = re.sub(r'(?:\||\-|:)?\s*الجودة.*$', '', text, flags=re.I)
+    return re.sub(r'\s+', ' ', text).strip(' -|:.,')
+
+
+def clean_description_display(desc: str) -> str:
+    if not desc:
+        return ""
+    text = _DESC_SPAM_RE.sub(' ', str(desc))
+    text = re.sub(r'[ \t]+', ' ', text)
+    text = re.sub(r'\n{3,}', '\n\n', text).strip(' -|:\n\r\t')
+    return text if len(text) >= 15 else ""
+
+
 def parse_media_details(caption: str, file_name: str = None):
     clean_line = ""
     if caption:
@@ -296,8 +375,8 @@ def parse_media_details(caption: str, file_name: str = None):
             clean = re.sub(r'\[(.*?)\]\(.*?\)', r'\1', first_line)
             clean = re.sub(r'@\w+', '', clean)
             clean = re.sub(r'https?://\S+', '', clean)
-            clean = re.sub(r'[\U0001F1E6-\U0001F1FF]{2}', '', clean)
-            clean_line = clean.strip(" -|:")
+            clean = _DISPLAY_EMOJI_RE.sub(' ', clean).replace('**', ' ').replace('__', ' ')
+            clean_line = re.sub(r'\s+', ' ', clean).strip(" -|:")
 
     if not clean_line and file_name:
         clean_line = os.path.splitext(file_name)[0]
@@ -321,10 +400,11 @@ def parse_media_details(caption: str, file_name: str = None):
     if s_match:
         s_num = int(s_match.group(1))
         e_num = int(s_match.group(2))
-        series_title = re.sub(r'[sS]\d+\s*[eE]\d+.*', '', clean_line, flags=re.I).strip(" -|:")
+        raw_series = re.sub(r'[sS]\d+\s*[eE]\d+.*', '', clean_line, flags=re.I)
+        series_title = clean_series_name(raw_series) or clean_display_title(clean_line)
         return {
             'is_series': 1,
-            'series_title': series_title or clean_line,
+            'series_title': series_title,
             'season_num': s_num,
             'episode_num': e_num,
             'clean_title': f"{series_title} | S{s_num:02d}E{e_num:02d}",
@@ -336,23 +416,17 @@ def parse_media_details(caption: str, file_name: str = None):
         e_num = int(ep_match.group(1))
         season_match = re.search(r'(?:S|Season|الموسم)\s*(\d+)', clean_line, re.I)
         s_num = int(season_match.group(1)) if season_match else 1
-        
-        series_title = re.sub(r'(?:\||\-)?\s*(?:S|Season|الموسم)\s*\d+', '', clean_line, flags=re.I)
-        series_title = re.sub(r'(?:\||\-)?\s*(?:EP\.?|Episode|الحلقة|حلقة)\s*\d+', '', series_title, flags=re.I)
-        series_title = series_title.strip(" -|:")
-
+        series_title = clean_series_name(clean_line)
         return {
             'is_series': 1,
-            'series_title': series_title,
+            'series_title': series_title or clean_display_title(clean_line),
             'season_num': s_num,
             'episode_num': e_num,
-            'clean_title': f"{series_title} | الموسم {s_num} - الحلقة {e_num}",
+            'clean_title': f"{series_title or clean_display_title(clean_line)} | الموسم {s_num} - الحلقة {e_num}",
             'quality': quality
         }
 
-    movie_title = clean_line
-    movie_title = re.sub(r'\b(1080p|720p|480p|2160p|4k|bluray|web-dl|webrip|hdrip|x264|x265|hevc|aac)\b', '', movie_title, flags=re.I).strip(" -|:")
-    
+    movie_title = clean_display_title(clean_line)
     return {
         'is_series': 0,
         'series_title': None,
@@ -988,51 +1062,144 @@ def get_next_episode(series_title: str, season_num: int, current_ep: int):
     conn.close()
     return dict(row) if row else None
 
-def get_stats():
+_STATS_CACHE = {"data": None, "ts": 0.0}
+_STATS_LOCK = threading.Lock()
+
+
+def invalidate_stats_cache():
+    with _STATS_LOCK:
+        _STATS_CACHE["data"] = None
+        _STATS_CACHE["ts"] = 0.0
+
+
+def get_stats(force_refresh: bool = False):
+    now = time.time()
+    if not force_refresh and _STATS_CACHE["data"] is not None and (now - _STATS_CACHE["ts"]) < 15.0:
+        return dict(_STATS_CACHE["data"])
+
+    result = None
     mdb = get_mongo_db()
     if mdb is not None:
-        col = mdb['media_items']
-        return {
-            "total": col.count_documents({}), 
-            "total_series": len(col.distinct('series_title', {'is_series': 1})), 
-            "total_movies": col.count_documents({'is_series': 0}), 
-            "transferred": col.count_documents({'is_transferred': 1})
-        }
+        try:
+            col = mdb['media_items']
+            total = col.count_documents({}, maxTimeMS=4000)
+            total_movies = col.count_documents({'is_series': 0}, maxTimeMS=4000)
+            transferred = col.count_documents({'is_transferred': 1}, maxTimeMS=4000)
+            agg = list(col.aggregate(
+                [
+                    {'$match': {'is_series': 1, 'series_title': {'$nin': [None, '']}}},
+                    {'$group': {'_id': '$series_title'}},
+                    {'$count': 'cnt'},
+                ],
+                maxTimeMS=4000,
+            ))
+            total_series = int(agg[0]['cnt']) if agg else 0
+            result = {
+                "total": int(total),
+                "total_series": int(total_series),
+                "total_movies": int(total_movies),
+                "transferred": int(transferred),
+            }
+        except Exception as e:
+            print(f"MongoDB get_stats fallback notice: {type(e).__name__}")
+            result = None
 
-    conn = get_connection()
-    cursor = conn.cursor()
-    cursor.execute("SELECT COUNT(*) FROM media_items")
-    total = cursor.fetchone()[0]
-    cursor.execute("SELECT COUNT(DISTINCT series_title) FROM media_items WHERE is_series = 1")
-    total_series = cursor.fetchone()[0]
-    cursor.execute("SELECT COUNT(*) FROM media_items WHERE is_series = 0")
-    total_movies = cursor.fetchone()[0]
-    cursor.execute("SELECT COUNT(*) FROM media_items WHERE is_transferred = 1")
-    transferred = cursor.fetchone()[0]
-    conn.close()
-    return {
-        "total": total, 
-        "total_series": total_series, 
-        "total_movies": total_movies, 
-        "transferred": transferred
-    }
+    if result is None:
+        try:
+            conn = get_connection()
+            cursor = conn.cursor()
+            row = cursor.execute("""
+                SELECT
+                    COUNT(*) AS total,
+                    COALESCE(SUM(CASE WHEN is_series = 0 THEN 1 ELSE 0 END), 0) AS total_movies,
+                    COALESCE(SUM(CASE WHEN is_transferred = 1 THEN 1 ELSE 0 END), 0) AS transferred,
+                    COUNT(DISTINCT CASE WHEN is_series = 1 AND series_title IS NOT NULL AND series_title != '' THEN series_title END) AS total_series
+                FROM media_items
+            """).fetchone()
+            conn.close()
+            result = {
+                "total": int(row[0] or 0),
+                "total_series": int(row[3] or 0),
+                "total_movies": int(row[1] or 0),
+                "transferred": int(row[2] or 0),
+            }
+        except Exception as e:
+            print(f"SQLite get_stats notice: {e}")
+            result = {"total": 0, "total_series": 0, "total_movies": 0, "transferred": 0}
 
-def update_media_metadata(item_id: int, meta: dict):
+    with _STATS_LOCK:
+        _STATS_CACHE["data"] = dict(result)
+        _STATS_CACHE["ts"] = time.time()
+    return result
+
+
+def update_media_metadata(item_id: int, meta: dict, series_title: str = None):
     """
-    Updates rich metadata (poster, backdrop, arabic title, description, year, rating, genres)
-    in both MongoDB and SQLite.
+    Updates rich metadata (poster, backdrop, arabic title, descriptions, year, rating,
+    genres, director, cast, language, tmdb_id) in both MongoDB and SQLite.
     """
+    import json
+
+    def _clean_opt_str(val):
+        if val is None:
+            return None
+        s = str(val).strip()
+        return s if s else None
+
+    cast_norm = _normalize_cast_list(meta.get('cast'), meta.get('cast_json')) if ('cast' in meta or 'cast_json' in meta) else None
+    cast_json_str = json.dumps(cast_norm, ensure_ascii=False) if cast_norm else None
+
+    poster_val = _clean_opt_str(meta.get('poster_url'))
+    backdrop_val = _clean_opt_str(meta.get('backdrop_url'))
+    arabic_title_val = _clean_opt_str(meta.get('arabic_title'))
+    desc_val = _clean_opt_str(meta.get('description'))
+    en_desc_val = _clean_opt_str(meta.get('english_description'))
+    genres_val = _clean_opt_str(meta.get('genres'))
+    director_val = _clean_opt_str(meta.get('director'))
+    language_val = _clean_opt_str(meta.get('language'))
+    age_rating_val = _clean_opt_str(meta.get('age_rating'))
+    rel_year_val = meta.get('release_year')
+    rating_val = meta.get('rating')
+    vote_count_val = meta.get('vote_count')
+    tmdb_id_val = meta.get('tmdb_id')
+    now_str = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+
     # 1. Update MongoDB Atlas
     mdb = get_mongo_db()
     if mdb is not None:
         try:
-            update_fields = {}
-            for k in ['poster_url', 'backdrop_url', 'arabic_title', 'description', 
-                      'release_year', 'rating', 'genres', 'vote_count', 'tmdb_id']:
-                if k in meta and meta[k] is not None:
-                    update_fields[k] = meta[k]
-            if update_fields:
-                mdb['media_items'].update_one({'id': item_id}, {'$set': update_fields})
+            update_fields = {'updated_at': now_str}
+            scalar_map = {
+                'poster_url': poster_val,
+                'backdrop_url': backdrop_val,
+                'arabic_title': arabic_title_val,
+                'description': desc_val,
+                'full_synopsis': desc_val,
+                'english_description': en_desc_val,
+                'release_year': rel_year_val,
+                'rating': rating_val,
+                'genres': genres_val,
+                'vote_count': vote_count_val,
+                'tmdb_id': tmdb_id_val,
+                'director': director_val,
+                'language': language_val,
+                'age_rating': age_rating_val,
+            }
+            for k, v in scalar_map.items():
+                if v is not None:
+                    update_fields[k] = v
+            if cast_norm:
+                update_fields['cast'] = cast_norm
+                update_fields['cast_json'] = cast_json_str
+
+            if len(update_fields) > 1:
+                if series_title:
+                    mdb['media_items'].update_many(
+                        {'is_series': 1, 'series_title': series_title},
+                        {'$set': update_fields},
+                    )
+                else:
+                    mdb['media_items'].update_one({'id': int(item_id)}, {'$set': update_fields})
         except Exception as e:
             print(f"MongoDB update_media_metadata notice: {e}")
 
@@ -1040,30 +1207,50 @@ def update_media_metadata(item_id: int, meta: dict):
     try:
         conn = get_connection()
         cursor = conn.cursor()
-        cursor.execute("""
-        UPDATE media_items SET
+        params = (
+            poster_val,
+            backdrop_val,
+            arabic_title_val,
+            desc_val,
+            en_desc_val,
+            rel_year_val,
+            rating_val,
+            genres_val,
+            vote_count_val,
+            tmdb_id_val,
+            director_val,
+            cast_json_str,
+            language_val,
+            age_rating_val,
+            now_str,
+        )
+        set_clause = """
             poster_url = COALESCE(?, poster_url),
             backdrop_url = COALESCE(?, backdrop_url),
             arabic_title = COALESCE(?, arabic_title),
             description = COALESCE(?, description),
+            english_description = COALESCE(?, english_description),
             release_year = COALESCE(?, release_year),
             rating = COALESCE(?, rating),
             genres = COALESCE(?, genres),
             vote_count = COALESCE(?, vote_count),
-            tmdb_id = COALESCE(?, tmdb_id)
-        WHERE id = ?
-        """, (
-            meta.get('poster_url'),
-            meta.get('backdrop_url'),
-            meta.get('arabic_title'),
-            meta.get('description'),
-            meta.get('release_year'),
-            meta.get('rating'),
-            meta.get('genres'),
-            meta.get('vote_count'),
-            meta.get('tmdb_id'),
-            item_id
-        ))
+            tmdb_id = COALESCE(?, tmdb_id),
+            director = COALESCE(?, director),
+            cast_json = COALESCE(?, cast_json),
+            language = COALESCE(?, language),
+            age_rating = COALESCE(?, age_rating),
+            updated_at = ?
+        """
+        if series_title:
+            cursor.execute(
+                f"UPDATE media_items SET {set_clause} WHERE is_series = 1 AND series_title = ?",
+                params + (series_title,),
+            )
+        else:
+            cursor.execute(
+                f"UPDATE media_items SET {set_clause} WHERE id = ?",
+                params + (int(item_id),),
+            )
         conn.commit()
         conn.close()
     except Exception:
@@ -1093,13 +1280,91 @@ def get_channel_for_item(item: dict) -> int:
         return TURKISH_CHANNEL
     return SERIES_CHANNEL if is_series else MOVIES_CHANNEL
 
-def format_movie_for_api(row: dict) -> dict:
+_TMDB_PROFILE_BASE = "https://image.tmdb.org/t/p/w185"
+
+
+def _normalize_profile_url(raw_url: str) -> str:
+    if not raw_url:
+        return ""
+    u = str(raw_url).strip()
+    if not u:
+        return ""
+    if u.startswith("/") and re.search(r'\.(?:jpg|jpeg|png|webp)$', u, re.I):
+        return f"{_TMDB_PROFILE_BASE}{u}"
+    if u.startswith("https://"):
+        return u
+    return ""
+
+
+def _normalize_cast_list(cast_data, cast_json=None) -> list:
+    """
+    Normalizes cast entries (structured dicts, JSON strings, or legacy strings/lists)
+    into [{name, character, profile_url}] with only real TMDB/HTTPS profile URLs.
+    """
+    import json
+
+    raw = cast_data
+    if isinstance(raw, str):
+        s = raw.strip()
+        if s.startswith('[') or s.startswith('{'):
+            try:
+                raw = json.loads(s)
+            except Exception:
+                raw = [p.strip() for p in s.split(',') if p.strip()]
+        else:
+            raw = [p.strip() for p in s.split(',') if p.strip()]
+    elif not raw and cast_json:
+        if isinstance(cast_json, str):
+            s = cast_json.strip()
+            if s.startswith('[') or s.startswith('{'):
+                try:
+                    raw = json.loads(s)
+                except Exception:
+                    raw = []
+            else:
+                raw = [p.strip() for p in s.split(',') if p.strip()]
+        elif isinstance(cast_json, list):
+            raw = cast_json
+
+    if isinstance(raw, dict):
+        raw = [raw]
+    if not isinstance(raw, list):
+        return []
+
+    normalized = []
+    seen_names = set()
+    for entry in raw:
+        if isinstance(entry, dict):
+            name = str(entry.get('name') or entry.get('actor_name') or entry.get('original_name') or "").strip()
+            if not name or name.lower() in seen_names:
+                continue
+            seen_names.add(name.lower())
+            character = str(entry.get('character') or entry.get('role') or "").strip()
+            raw_profile = entry.get('profile_url') or entry.get('avatar') or entry.get('profile_path') or ""
+            normalized.append({
+                "name": name,
+                "character": character,
+                "profile_url": _normalize_profile_url(raw_profile),
+            })
+        elif isinstance(entry, str):
+            name = entry.strip()
+            if not name or name.lower() in seen_names:
+                continue
+            seen_names.add(name.lower())
+            normalized.append({
+                "name": name,
+                "character": "",
+                "profile_url": "",
+            })
+    return normalized
+
+
+def _normalize_media_doc(row: dict) -> dict:
     if not row:
         return {}
     genres_raw = row.get('genres') or ''
     genres_list = [g.strip() for g in genres_raw.split(',') if g.strip()] if isinstance(genres_raw, str) else (genres_raw or [])
-    
-    # Human readable size in MB/GB
+
     f_size = row.get('file_size') or 0
     if f_size > 1024 * 1024 * 1024:
         size_str = f"{f_size / (1024 * 1024 * 1024):.1f} GB"
@@ -1108,7 +1373,6 @@ def format_movie_for_api(row: dict) -> dict:
     else:
         size_str = "HD"
 
-    # Human readable duration
     dur_sec = row.get('duration') or 0
     if dur_sec > 0:
         hrs = int(dur_sec // 3600)
@@ -1117,67 +1381,50 @@ def format_movie_for_api(row: dict) -> dict:
     else:
         dur_str = None
 
-    # Cast handling
-    cast_data = row.get('cast')
-    if isinstance(cast_data, str) and (cast_data.startswith('[') or cast_data.startswith('{')):
-        try:
-            import json
-            cast_data = json.loads(cast_data)
-        except Exception:
-            pass
-    elif not cast_data and row.get('cast_json'):
-        try:
-            import json
-            cast_data = json.loads(row.get('cast_json'))
-        except Exception:
-            pass
-    if not isinstance(cast_data, list):
-        cast_data = []
+    cast_list = _normalize_cast_list(row.get('cast'), row.get('cast_json'))
 
-    cast_list = []
-    for c in cast_data:
-        if isinstance(c, dict):
-            p_url = c.get('profile_url') or c.get('avatar') or ""
-            cast_list.append({
-                "name": c.get('name') or c.get('actor_name') or "",
-                "character": c.get('character') or c.get('role') or "",
-                "profile_url": p_url,
-                "avatar": p_url
-            })
-        elif isinstance(c, str):
-            cast_list.append({
-                "name": c,
-                "character": "شخصية رئيسية",
-                "profile_url": "",
-                "avatar": ""
-            })
+    is_series = int(row.get('is_series') or 0)
+    raw_series_title = row.get('series_title')
+    cleaned_series = clean_series_name(raw_series_title) if raw_series_title else None
 
-    # Channel resolution
+    raw_title = row.get('clean_title') or row.get('title') or ""
+    if is_series and cleaned_series and ('|' in raw_title or 'S' in raw_title or 'الحلقة' in raw_title):
+        s_num = int(row.get('season_num') or 1)
+        e_num = int(row.get('episode_num') or 0)
+        if e_num > 0:
+            display_title = f"{cleaned_series} | S{s_num:02d}E{e_num:02d}"
+        else:
+            display_title = clean_display_title(raw_title) or cleaned_series
+    else:
+        display_title = clean_display_title(raw_title) or raw_title.strip() or "بدون عنوان"
+
     channel_id = row.get('channel_id') or get_channel_for_item(row)
-    full_synopsis = row.get('description') or row.get('full_synopsis') or ""
+    raw_desc = row.get('description') or row.get('full_synopsis') or ""
+    en_desc = clean_description_display(row.get('english_description') or "")
+    full_synopsis = clean_description_display(raw_desc) or en_desc
 
     return {
         "id": row.get('id'),
-        "title": row.get('clean_title') or row.get('title') or "بدون عنوان",
-        "arabic_title": row.get('arabic_title') or "",
+        "title": display_title,
+        "arabic_title": (row.get('arabic_title') or "").strip(),
         "poster_url": row.get('poster_url') or "",
         "backdrop_url": row.get('backdrop_url') or "",
         "description": full_synopsis,
         "full_synopsis": full_synopsis,
-        "english_description": row.get('english_description') or "",
+        "english_description": en_desc,
         "release_year": row.get('release_year'),
         "rating": round(float(row['rating']), 1) if row.get('rating') else None,
         "genres": genres_list,
-        "director": row.get('director') or "",
+        "director": (row.get('director') or "").strip(),
         "cast": cast_list,
         "quality": row.get('quality') or "1080p",
         "file_size": f_size,
         "size_str": size_str,
         "duration": dur_sec,
         "duration_str": dur_str,
-        "is_series": row.get('is_series', 0),
+        "is_series": is_series,
         "is_cartoon": row.get('is_cartoon', 0),
-        "series_title": row.get('series_title'),
+        "series_title": cleaned_series if is_series else None,
         "season_num": row.get('season_num', 1),
         "episode_num": row.get('episode_num', 0),
         "is_transferred": row.get('is_transferred', 0),
@@ -1187,6 +1434,10 @@ def format_movie_for_api(row: dict) -> dict:
         "age_rating": row.get('age_rating') or "",
         "language": row.get('language') or ""
     }
+
+
+def format_movie_for_api(row: dict) -> dict:
+    return _normalize_media_doc(row)
 
 def get_miniapp_movies(page: int = 1, limit: int = 24, query: str = None, 
                        genre: str = None, sort: str = 'featured', 
@@ -1272,7 +1523,7 @@ def get_miniapp_movies(page: int = 1, limit: int = 24, query: str = None,
     conditions = []
     params = []
     if not include_unpublished:
-        conditions.append("status = 'published'")
+        conditions.append("(status IS NULL OR status = 'published')")
     if content_type == 'cartoons':
         conditions.append("(is_cartoon = 1 OR genres LIKE '%رسوم متحركة%' OR genres LIKE '%أنمي%' OR clean_title LIKE '%كرتون%')")
     elif content_type == 'movies' or is_series == 0:
@@ -1282,8 +1533,8 @@ def get_miniapp_movies(page: int = 1, limit: int = 24, query: str = None,
 
     if query and query.strip():
         q = f"%{query.strip()}%"
-        conditions.append("(clean_title LIKE ? OR arabic_title LIKE ? OR title LIKE ? OR director LIKE ?)")
-        params.extend([q, q, q, q])
+        conditions.append("(clean_title LIKE ? OR arabic_title LIKE ? OR title LIKE ? OR series_title LIKE ? OR director LIKE ? OR cast_json LIKE ?)")
+        params.extend([q, q, q, q, q, q])
 
     if genre and genre.strip() and genre.strip() != 'الكل':
         conditions.append("genres LIKE ?")
@@ -1382,8 +1633,8 @@ def get_miniapp_series(page: int = 1, limit: int = 24, query: str = None,
         try:
             docs = list(mdb['media_items'].find(
                 {'is_series': 1, 'series_title': {'$in': titles}},
-                {'id': 1, 'series_title': 1, 'poster_url': 1, 'backdrop_url': 1,
-                 'rating': 1, 'description': 1, 'english_description': 1,
+                {'id': 1, 'series_title': 1, 'arabic_title': 1, 'poster_url': 1, 'backdrop_url': 1,
+                 'rating': 1, 'description': 1, 'full_synopsis': 1, 'english_description': 1,
                  'director': 1, 'cast': 1, 'cast_json': 1, 'release_year': 1,
                  'is_cartoon': 1, 'channel_id': 1, 'genres': 1, 'status': 1,
                  'age_rating': 1, 'language': 1}
@@ -1402,7 +1653,7 @@ def get_miniapp_series(page: int = 1, limit: int = 24, query: str = None,
             cursor = conn.cursor()
             placeholders = ",".join("?" for _ in titles)
             cursor.execute(f"""
-                SELECT id, series_title, poster_url, backdrop_url, rating, description,
+                SELECT id, series_title, arabic_title, poster_url, backdrop_url, rating, description,
                        english_description, director, cast_json, release_year,
                        is_cartoon, channel_id, genres, status, age_rating, language
                 FROM media_items
@@ -1422,35 +1673,31 @@ def get_miniapp_series(page: int = 1, limit: int = 24, query: str = None,
     items = []
     for s in page_items:
         st = s.get('series_title')
+        display_st = clean_series_name(st) or st
         first_doc = rep_docs.get(st, {})
         first_id = first_doc.get('id') or s.get('first_id', 0)
         g_raw = first_doc.get('genres') or ''
         genres = [g.strip() for g in g_raw.split(',') if g.strip()] if isinstance(g_raw, str) else (g_raw or [])
-        cast_raw = first_doc.get('cast') or []
-        if not cast_raw and first_doc.get('cast_json'):
-            try:
-                import json
-                cast_raw = json.loads(first_doc['cast_json'])
-            except Exception:
-                cast_raw = []
+        cast_list = _normalize_cast_list(first_doc.get('cast'), first_doc.get('cast_json'))
 
-        desc = first_doc.get('description') or ""
+        en_desc = clean_description_display(first_doc.get('english_description') or "")
+        desc = clean_description_display(first_doc.get('description') or first_doc.get('full_synopsis') or "") or en_desc
         rating = round(float(first_doc['rating']), 1) if first_doc.get('rating') else None
         release_yr = first_doc.get('release_year') or None
 
         items.append({
             "id": first_id,
-            "title": st,
-            "clean_title": st,
-            "arabic_title": first_doc.get('arabic_title') or "",
-            "series_title": st,
+            "title": display_st,
+            "clean_title": display_st,
+            "arabic_title": (first_doc.get('arabic_title') or "").strip(),
+            "series_title": display_st,
             "poster_url": first_doc.get('poster_url') or "",
             "backdrop_url": first_doc.get('backdrop_url') or "",
             "description": desc,
             "full_synopsis": desc,
-            "english_description": first_doc.get('english_description') or "",
-            "director": first_doc.get('director') or "",
-            "cast": cast_raw if isinstance(cast_raw, list) else [],
+            "english_description": en_desc,
+            "director": (first_doc.get('director') or "").strip(),
+            "cast": cast_list,
             "rating": rating,
             "release_year": release_yr,
             "genres": genres,
@@ -1507,12 +1754,16 @@ def get_series_episodes(series_title_or_id):
                  'quality': 1, 'file_size': 1, 'duration': 1, 'target_msg_id': 1}
             ).sort([('season_num', 1), ('episode_num', 1)]))
             for d in docs:
+                ep_st = clean_series_name(d.get('series_title') or st) or st
+                s_num = d.get('season_num', 1)
+                e_num = d.get('episode_num', 1)
+                ep_t = clean_display_title(d.get('clean_title') or "") or f"الموسم {s_num} - الحلقة {e_num}"
                 episodes.append({
                     "id": d.get('id'),
-                    "series_title": d.get('series_title'),
-                    "season_num": d.get('season_num', 1),
-                    "episode_num": d.get('episode_num', 1),
-                    "title": d.get('clean_title') or f"الموسم {d.get('season_num', 1)} - الحلقة {d.get('episode_num', 1)}",
+                    "series_title": ep_st,
+                    "season_num": s_num,
+                    "episode_num": e_num,
+                    "title": ep_t,
                     "quality": d.get('quality') or "1080p",
                     "file_size": d.get('file_size', 0),
                     "duration": d.get('duration', 0),
@@ -1534,12 +1785,16 @@ def get_series_episodes(series_title_or_id):
         rows = [dict(r) for r in cursor.fetchall()]
         conn.close()
         for r in rows:
+            ep_st = clean_series_name(r.get('series_title') or st) or st
+            s_num = r.get('season_num', 1)
+            e_num = r.get('episode_num', 1)
+            ep_t = clean_display_title(r.get('clean_title') or "") or f"الموسم {s_num} - الحلقة {e_num}"
             episodes.append({
                 "id": r.get('id'),
-                "series_title": r.get('series_title'),
-                "season_num": r.get('season_num', 1),
-                "episode_num": r.get('episode_num', 1),
-                "title": r.get('clean_title') or f"الموسم {r.get('season_num', 1)} - الحلقة {r.get('episode_num', 1)}",
+                "series_title": ep_st,
+                "season_num": s_num,
+                "episode_num": e_num,
+                "title": ep_t,
                 "quality": r.get('quality') or "1080p",
                 "file_size": r.get('file_size', 0),
                 "duration": r.get('duration', 0),

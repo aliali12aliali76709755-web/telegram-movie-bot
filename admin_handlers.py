@@ -34,30 +34,88 @@ ADMIN_ID = 8625825633
 ADMIN_IDS = {8625825633, 6641619062}
 ADMIN_STATES = {}  # admin_id: {'action': ..., 'data': ...}
 
+def _get_owner_ids() -> set:
+    owners = set(ADMIN_IDS) | set(admin_service.ADMIN_IDS)
+    raw = os.environ.get("OWNER_IDS", "").strip()
+    if raw:
+        for part in raw.split(","):
+            part = part.strip()
+            if part.isdigit():
+                owners.add(int(part))
+    return owners
+
 def is_admin(user_id: int) -> bool:
-    if user_id in ADMIN_IDS or user_id in admin_service.ADMIN_IDS:
+    if user_id is None:
+        return False
+    try:
+        uid = int(user_id)
+    except (TypeError, ValueError):
+        return False
+    if uid in _get_owner_ids():
         return True
     try:
         import repository, security_service
-        return repository.get_user_role(int(user_id)) in security_service.ADMIN_PANEL_ROLES
+        return repository.get_user_role(uid) in security_service.ADMIN_PANEL_ROLES
+    except Exception:
+        return False
+
+def get_admin_role(user_id: int) -> str:
+    if user_id is None:
+        return "user"
+    try:
+        uid = int(user_id)
+    except (TypeError, ValueError):
+        return "user"
+    if uid in _get_owner_ids():
+        return "owner"
+    try:
+        import repository
+        return repository.get_user_role(uid)
+    except Exception:
+        return "user"
+
+def has_admin_permission(user_id: int, permission: str) -> bool:
+    if not is_admin(user_id):
+        return False
+    uid = int(user_id)
+    if uid in _get_owner_ids():
+        return True
+    try:
+        import repository, security_service
+        role = repository.get_user_role(uid)
+        if role not in security_service.ADMIN_PANEL_ROLES:
+            return False
+        if permission == "admin.key":
+            return role in ("owner", "admin")
+        return security_service.has_permission(role, permission)
     except Exception:
         return False
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 # 1. MAIN ADMIN PANEL VIEW
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-def get_main_menu_text():
-    overview = admin_service.get_users_overview()
-    fsub_status = "مفعل 🟢" if admin_service.is_force_sub_enabled() else "معطل 🔴"
-    channels = admin_service.get_mandatory_channels()
+def get_main_menu_text(admin_user_id: int = None):
+    try:
+        overview = admin_service.get_users_overview() or {}
+    except Exception:
+        overview = {}
+    try:
+        fsub_status = "مفعل 🟢" if admin_service.is_force_sub_enabled() else "معطل 🔴"
+    except Exception:
+        fsub_status = "غير معروف"
+    try:
+        channels = admin_service.get_mandatory_channels() or []
+    except Exception:
+        channels = []
+    display_id = admin_user_id if admin_user_id is not None else ADMIN_ID
     return (
         "👑 **لوحة تحكم الإدارة الرسمية**\n"
         "━━━━━━━━━━━━━━━━━━━━━\n"
-        f"👋 أهلاً بك سيدي المدير (`{ADMIN_ID}`).\n\n"
+        f"👋 أهلاً بك سيدي المدير (`{display_id}`).\n\n"
         f"📊 **نظرة عامة على النظام:**\n"
-        f"• 👥 إجمالي المستخدمين: **{overview['total']:,}**\n"
-        f"• ✅ المشتركون بالقنوات: **{overview['subscribed']:,}**\n"
-        f"• 🚫 المحظورون / المعطلون: **{overview['blocked']:,}**\n"
+        f"• 👥 إجمالي المستخدمين: **{int(overview.get('total', 0)):,}**\n"
+        f"• ✅ المشتركون بالقنوات: **{int(overview.get('subscribed', 0)):,}**\n"
+        f"• 🚫 المحظورون / المعطلون: **{int(overview.get('blocked', 0)):,}**\n"
         f"• 🔐 الاشتراك الإجباري: **{fsub_status}** ({len(channels)} جهة)\n"
         "━━━━━━━━━━━━━━━━━━━━━\n"
         "اختر القسم المطلوب لإدارته:"
@@ -200,13 +258,19 @@ def get_top_menu_buttons():
     ]
 
 def get_top_movies_view(page: int = 1):
-    items = admin_service.get_top_50_movies()
+    page = 2 if int(page or 1) >= 2 else 1
+    items = admin_service.get_top_50_movies() or []
     start_idx = (page - 1) * 25
     page_items = items[start_idx:start_idx + 25]
-    
+
     lines = [f"🔝 **أكثر 50 فيلماً طلباً وبحثاً (صفحة {page}/2):**\n━━━━━━━━━━━━━━━━━━━━━"]
-    for i, item in enumerate(page_items, start=start_idx + 1):
-        lines.append(f"{i}. 🎬 **{item['title']}** — ({item['req_count']} طلب)")
+    if page_items:
+        for i, item in enumerate(page_items, start=start_idx + 1):
+            title = str(item.get('title') or '')[:60]
+            req_count = int(item.get('req_count') or 0)
+            lines.append(f"{i}. 🎬 **{title}** — ({req_count} طلب)")
+    else:
+        lines.append("لا توجد بيانات متاحة حالياً.")
     lines.append("━━━━━━━━━━━━━━━━━━━━━")
     text = "\n".join(lines)
 
@@ -220,13 +284,19 @@ def get_top_movies_view(page: int = 1):
     return text, [nav_row, [Button.inline("🏠 الرئيسية", data="adm_main")]]
 
 def get_top_series_view(page: int = 1):
-    items = admin_service.get_top_50_series()
+    page = 2 if int(page or 1) >= 2 else 1
+    items = admin_service.get_top_50_series() or []
     start_idx = (page - 1) * 25
     page_items = items[start_idx:start_idx + 25]
 
     lines = [f"🔝 **أكثر 50 مسلسلاً طلباً وبحثاً (صفحة {page}/2):**\n━━━━━━━━━━━━━━━━━━━━━"]
-    for i, item in enumerate(page_items, start=start_idx + 1):
-        lines.append(f"{i}. 📺 **{item['title']}** — ({item['req_count']} طلب)")
+    if page_items:
+        for i, item in enumerate(page_items, start=start_idx + 1):
+            title = str(item.get('title') or '')[:60]
+            req_count = int(item.get('req_count') or 0)
+            lines.append(f"{i}. 📺 **{title}** — ({req_count} طلب)")
+    else:
+        lines.append("لا توجد بيانات متاحة حالياً.")
     lines.append("━━━━━━━━━━━━━━━━━━━━━")
     text = "\n".join(lines)
 
@@ -245,7 +315,7 @@ def get_top_series_view(page: int = 1):
 def get_fsub_view():
     is_on = admin_service.is_force_sub_enabled()
     status_text = "مفعل 🟢" if is_on else "معطل 🔴"
-    channels = admin_service.get_mandatory_channels()
+    channels = admin_service.get_mandatory_channels() or []
 
     lines = [
         "🔐 **إدارة نظام الاشتراك الإجباري**\n"
@@ -259,11 +329,13 @@ def get_fsub_view():
     if channels:
         lines.append("\n📋 **قائمة القنوات والقروبات والبوتات:**")
         for ch in channels:
-            st = "✅ نشط" if ch['is_active'] else "⏸️ متوقف"
-            t_name = type_icons.get(ch['channel_type'], ch['channel_type'])
-            lines.append(f"• {t_name}: **{ch['title']}** [{st}]")
-            lines.append(f"   🔗 الرابط: `{ch['link_or_username']}`")
-            if ch['chat_id']:
+            st = "✅ نشط" if ch.get('is_active') else "⏸️ متوقف"
+            ch_type = ch.get('channel_type', 'channel')
+            t_name = type_icons.get(ch_type, ch_type)
+            ch_title = (ch.get('title') or ch.get('link_or_username') or 'جهة اشتراك').strip()
+            lines.append(f"• {t_name}: **{ch_title}** [{st}]")
+            lines.append(f"   🔗 الرابط: `{ch.get('link_or_username', '')}`")
+            if ch.get('chat_id'):
                 lines.append(f"   🆔 الآيدي: `{ch['chat_id']}`")
     else:
         lines.append("\n⚠️ لم تقم بإضافة أي قناة أو قروب أو بوت بعد.")
@@ -279,9 +351,11 @@ def get_fsub_view():
 
     # Delete buttons for each channel
     for ch in channels:
-        t_icon = '📢' if ch['channel_type'] == 'channel' else ('👥' if ch['channel_type'] == 'group' else '🤖')
+        ch_type = ch.get('channel_type', 'channel')
+        t_icon = '📢' if ch_type == 'channel' else ('👥' if ch_type == 'group' else '🤖')
+        ch_title = (ch.get('title') or ch.get('link_or_username') or 'قناة').strip()
         buttons.append([
-            Button.inline(f"❌ حذف {t_icon} {ch['title'][:20]}", data=f"adm_fsub_del_{ch['id']}")
+            Button.inline(f"❌ حذف {t_icon} {ch_title[:20]}", data=f"adm_fsub_del_{ch['id']}")
         ])
 
     buttons.append([Button.inline("🔄 إعادة فحص اشتراك المستخدمين", data="adm_fsub_reset")])
@@ -347,7 +421,9 @@ async def run_broadcast(bot, admin_chat_id: int, source_msg, user_ids: list):
         except FloodWaitError as e:
             await asyncio.sleep(e.seconds + 1)
             try:
-                if source_msg.media:
+                if source_msg.fwd_from:
+                    await bot.forward_messages(uid, source_msg)
+                elif source_msg.media:
                     await bot.send_file(uid, source_msg.media, caption=source_msg.text)
                 else:
                     await bot.send_message(uid, source_msg.text)

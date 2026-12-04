@@ -64,6 +64,10 @@
       </button>
 
       <div class="flex items-center gap-2">
+        <button type="button" id="headerAboutBtn" title="عن المنصة" class="btn-secondary flex items-center gap-1.5 rounded-xl px-2.5 py-2 text-xs">
+          <svg class="h-4 w-4 text-zinc-300 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+          <span class="hidden sm:inline">عن المنصة</span>
+        </button>
         <button type="button" id="headerNotifBtn" data-nav="account" title="الإشعارات" class="btn-secondary relative flex h-9 w-9 items-center justify-center rounded-xl">
           <i data-lucide="bell" class="h-4 w-4 text-zinc-300"></i>
           <span id="headerNotifDot" class="hidden absolute top-1.5 right-1.5 h-2 w-2 rounded-full bg-crimson"></span>
@@ -302,6 +306,56 @@
         <div id="notificationsList" class="space-y-2 text-xs text-zinc-400">لا توجد إشعارات جديدة.</div>
       </div>
 
+      <!-- About Platform (Live stats from /status) -->
+      <div id="accountAboutSection" class="surface-card p-5 space-y-3">
+        <div class="flex items-center justify-between gap-2">
+          <div>
+            <h3 class="text-sm font-bold text-white">عن المنصة</h3>
+            <p class="text-[11px] text-zinc-400">سينما جيت — منصة البث والمكتبة السينمائية</p>
+          </div>
+          <span id="aboutBotStatus" class="rounded-lg bg-emerald-500/15 border border-emerald-500/30 px-2.5 py-1 text-[11px] font-bold text-emerald-300">جاري الفحص...</span>
+        </div>
+
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
+          <div class="rounded-xl border border-white/10 bg-elevated p-2.5">
+            <span class="block text-[10px] text-zinc-400">الأفلام</span>
+            <span id="aboutStatMovies" class="ltr-num text-sm font-black text-white">-</span>
+          </div>
+          <div class="rounded-xl border border-white/10 bg-elevated p-2.5">
+            <span class="block text-[10px] text-zinc-400">المسلسلات</span>
+            <span id="aboutStatSeries" class="ltr-num text-sm font-black text-white">-</span>
+          </div>
+          <div class="rounded-xl border border-white/10 bg-elevated p-2.5">
+            <span class="block text-[10px] text-zinc-400">إجمالي الملفات</span>
+            <span id="aboutStatTotal" class="ltr-num text-sm font-black text-white">-</span>
+          </div>
+          <div class="rounded-xl border border-white/10 bg-elevated p-2.5">
+            <span class="block text-[10px] text-zinc-400">جاهز للبث</span>
+            <span id="aboutStatTransferred" class="ltr-num text-sm font-black text-emerald-300">-</span>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+          <a href="https://t.me/zxeeabot" target="_blank" rel="noopener" class="flex items-center justify-between rounded-xl border border-white/10 bg-elevated px-3 py-2 hover:border-white/25 transition">
+            <span class="text-zinc-300">البوت الرئيسي</span>
+            <span class="ltr-num font-bold text-crimson">@zxeeabot</span>
+          </a>
+          <a href="https://t.me/NitroJet3BOT" target="_blank" rel="noopener" class="flex items-center justify-between rounded-xl border border-white/10 bg-elevated px-3 py-2 hover:border-white/25 transition">
+            <span class="text-zinc-300">المتجر</span>
+            <span class="ltr-num font-bold text-amberc">@NitroJet3BOT</span>
+          </a>
+          <a href="https://t.me/DSAS3" target="_blank" rel="noopener" class="flex items-center justify-between rounded-xl border border-white/10 bg-elevated px-3 py-2 hover:border-white/25 transition">
+            <span class="text-zinc-300">الدعم الفني</span>
+            <span class="ltr-num font-bold text-zinc-200">@DSAS3</span>
+          </a>
+        </div>
+
+        <div class="flex flex-wrap gap-2">
+          <button type="button" id="accountOpenAboutModalBtn" class="btn-secondary rounded-xl px-4 py-2 text-xs">تفاصيل المنصة والإحصائيات</button>
+          <button type="button" id="accountAboutPolicyBtn" class="btn-secondary rounded-xl px-4 py-2 text-xs">سياسة الخصوصية</button>
+        </div>
+      </div>
+
       <!-- Privacy & Terms & Account Deletion -->
       <div class="surface-card p-5 space-y-3">
         <h3 class="text-sm font-bold text-white">الخصوصية وحذف البيانات</h3>
@@ -407,17 +461,32 @@
       </div>
 
       <!-- Video Player Wrapper -->
-      <div id="modalPlayerWrapper" class="hidden relative w-full aspect-video bg-black border-b border-white/10 select-none">
-        <video id="modalVideoPlayer" class="w-full h-full object-contain" playsinline preload="metadata"></video>
+      <div id="modalPlayerWrapper" class="hidden relative w-full aspect-video bg-black border-b border-white/10 select-none overflow-hidden">
+        <video id="modalVideoPlayer" class="w-full h-full object-contain cursor-pointer" playsinline preload="metadata"></video>
+
+        <!-- Top Overlay Bar (auto-hides with controls) -->
+        <div id="playerTopBar" class="player-overlay-ctrl player-top-bar absolute inset-x-0 top-0 z-20 flex items-center justify-between gap-2 px-3 py-2.5">
+          <span id="playerMediaTitle" class="text-xs font-bold text-white truncate drop-shadow"></span>
+          <button type="button" id="playerTopDownloadBtn" title="تحميل" class="flex items-center gap-1 rounded-lg bg-black/55 border border-white/15 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-crimson transition shrink-0">
+            <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+            <span>تحميل</span>
+          </button>
+        </div>
+
+        <!-- Center Play/Pause Toggle Button (auto-hides after 2000ms during playback) -->
+        <button type="button" id="playerCenterToggleBtn" aria-label="تشغيل أو إيقاف" class="player-overlay-ctrl player-center-btn">
+          <svg id="playerCenterPlaySvg" class="h-7 w-7 translate-x-0.5 text-white" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 3 20 12 6 21 6 3"/></svg>
+          <svg id="playerCenterPauseSvg" class="hidden h-7 w-7 text-white" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>
+        </button>
 
         <!-- Loading Spinner -->
-        <div id="playerSpinner" class="hidden pointer-events-none absolute inset-0 flex flex-col items-center justify-center bg-black/65 z-20">
+        <div id="playerSpinner" class="hidden pointer-events-none absolute inset-0 flex flex-col items-center justify-center bg-black/65 z-30">
           <div class="h-10 w-10 animate-spin rounded-full border-4 border-crimson border-t-transparent"></div>
           <span class="mt-2.5 text-xs font-bold text-white">جاري تجهيز البث...</span>
         </div>
 
         <!-- Error / Auth Overlay -->
-        <div id="playerErrorOverlay" class="hidden absolute inset-0 flex flex-col items-center justify-center bg-black/85 p-5 text-center z-30 space-y-3">
+        <div id="playerErrorOverlay" class="hidden absolute inset-0 flex flex-col items-center justify-center bg-black/85 p-5 text-center z-40 space-y-3">
           <i data-lucide="alert-circle" class="h-9 w-9 text-amberc"></i>
           <p id="playerErrorMsg" class="text-xs font-bold text-white max-w-sm"></p>
           <div class="flex gap-2">
@@ -427,10 +496,10 @@
         </div>
 
         <!-- Custom Controls -->
-        <div id="playerControls" class="absolute inset-x-0 bottom-0 z-20 bg-gradient-to-t from-black/95 via-black/70 to-transparent p-3 pt-7 transition-opacity duration-200">
+        <div id="playerControls" class="player-overlay-ctrl absolute inset-x-0 bottom-0 z-20 bg-gradient-to-t from-black/95 via-black/70 to-transparent p-3 pt-7">
           <!-- LTR Progress Scrubber -->
           <div class="player-scrubber-wrap">
-            <div class="relative h-1 w-full rounded-full bg-white/25 overflow-hidden">
+            <div class="relative h-1.5 w-full rounded-full bg-white/25 overflow-hidden">
               <div id="playerBufferBar" class="absolute left-0 top-0 bottom-0 bg-white/40" style="width:0%"></div>
               <div id="playerProgressBar" class="absolute left-0 top-0 bottom-0 bg-crimson" style="width:0%"></div>
             </div>
@@ -439,26 +508,32 @@
 
           <div class="mt-1.5 flex items-center justify-between text-xs text-zinc-200" style="direction: ltr;">
             <div class="flex items-center gap-2">
-              <button type="button" id="playerPlayPauseBtn" class="flex h-8 w-8 items-center justify-center rounded-lg bg-white/10 hover:bg-crimson text-white">
-                <i id="playerPlayIcon" data-lucide="play" class="h-4 w-4"></i>
+              <button type="button" id="playerPlayPauseBtn" aria-label="تشغيل أو إيقاف" class="flex h-8 w-8 items-center justify-center rounded-lg bg-white/10 hover:bg-crimson text-white">
+                <svg id="playerPlaySvg" class="h-4 w-4" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 3 20 12 6 21 6 3"/></svg>
+                <svg id="playerPauseSvg" class="hidden h-4 w-4" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>
               </button>
-              <button type="button" id="playerRewindBtn" title="-10s" class="flex h-8 w-8 items-center justify-center rounded-lg bg-white/10 hover:bg-white/20 text-white">
-                <i data-lucide="rotate-ccw" class="h-4 w-4"></i>
+              <button type="button" id="playerRewindBtn" title="-10s" aria-label="ترجيع 10 ثوان" class="flex h-8 w-8 items-center justify-center rounded-lg bg-white/10 hover:bg-white/20 text-white">
+                <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
               </button>
-              <button type="button" id="playerForwardBtn" title="+10s" class="flex h-8 w-8 items-center justify-center rounded-lg bg-white/10 hover:bg-white/20 text-white">
-                <i data-lucide="rotate-cw" class="h-4 w-4"></i>
+              <button type="button" id="playerForwardBtn" title="+10s" aria-label="تقديم 10 ثوان" class="flex h-8 w-8 items-center justify-center rounded-lg bg-white/10 hover:bg-white/20 text-white">
+                <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
               </button>
               <span class="ltr-num text-[11px] font-semibold text-zinc-300">
                 <span id="playerCurTime">00:00</span> / <span id="playerDurTime">00:00</span>
               </span>
             </div>
             <div class="flex items-center gap-1.5">
-              <button type="button" id="playerSpeedBtn" class="rounded-md bg-white/10 px-2 py-1 text-[11px] font-bold text-zinc-200">1x</button>
-              <button type="button" id="playerMuteBtn" class="flex h-8 w-8 items-center justify-center rounded-lg hover:bg-white/10 text-white">
-                <i id="playerVolIcon" data-lucide="volume-2" class="h-4 w-4"></i>
+              <button type="button" id="playerDownloadBtn" title="تحميل الفيديو" aria-label="تحميل الفيديو" class="flex h-8 items-center gap-1 rounded-md bg-white/10 hover:bg-crimson px-2 text-[11px] font-bold text-white">
+                <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                <span class="hidden sm:inline">تحميل</span>
               </button>
-              <button type="button" id="playerFullBtn" class="flex h-8 w-8 items-center justify-center rounded-lg hover:bg-white/10 text-white">
-                <i data-lucide="maximize" class="h-4 w-4"></i>
+              <button type="button" id="playerSpeedBtn" class="rounded-md bg-white/10 px-2 py-1 text-[11px] font-bold text-zinc-200">1x</button>
+              <button type="button" id="playerMuteBtn" aria-label="كتم الصوت" class="flex h-8 w-8 items-center justify-center rounded-lg hover:bg-white/10 text-white">
+                <svg id="playerVolOnSvg" class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
+                <svg id="playerVolOffSvg" class="hidden h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>
+              </button>
+              <button type="button" id="playerFullBtn" aria-label="ملء الشاشة" class="flex h-8 w-8 items-center justify-center rounded-lg hover:bg-white/10 text-white">
+                <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
               </button>
             </div>
           </div>
@@ -513,9 +588,13 @@
 
         <!-- Primary Action Row -->
         <div class="flex flex-wrap gap-2.5">
-          <button type="button" id="modalPlayBtn" class="btn-primary flex-1 min-w-[200px] flex items-center justify-center gap-2 rounded-xl py-3 px-4 text-xs sm:text-sm">
-            <i data-lucide="play" class="h-4 w-4 fill-white"></i>
+          <button type="button" id="modalPlayBtn" class="btn-primary flex-1 min-w-[180px] flex items-center justify-center gap-2 rounded-xl py-3 px-4 text-xs sm:text-sm">
+            <svg class="h-4 w-4 fill-white" viewBox="0 0 24 24"><polygon points="6 3 20 12 6 21 6 3"/></svg>
             <span id="modalPlayText">تشغيل ومشاهدة الآن</span>
+          </button>
+          <button type="button" id="modalDownloadBtn" class="btn-secondary flex items-center justify-center gap-1.5 rounded-xl px-4 py-3 text-xs">
+            <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+            <span id="modalDownloadText">تحميل</span>
           </button>
           <button type="button" id="modalFavBtn" class="btn-secondary flex items-center justify-center gap-1.5 rounded-xl px-4 py-3 text-xs">
             <i data-lucide="heart" class="h-4 w-4"></i>
@@ -536,7 +615,7 @@
         <!-- Cast & Director (Only rendered when real DB data exists) -->
         <div id="modalCastSection" class="hidden space-y-2.5 border-t border-white/10 pt-4">
           <div class="flex items-center justify-between">
-            <h3 class="text-xs font-bold text-zinc-300">طاقم العمل</h3>
+            <h3 class="text-xs font-bold text-zinc-300">الشخصيات البارزة وطاقم العمل</h3>
             <span id="modalDirectorBadge" class="text-[11px] text-zinc-400"></span>
           </div>
           <div id="modalCastList" class="no-scrollbar flex gap-2.5 overflow-x-auto pb-1"></div>
@@ -561,13 +640,82 @@
     </div>
   </div>
 
+  <!-- About Platform Dialog -->
+  <div id="aboutModal" class="fixed inset-0 z-50 hidden items-center justify-center p-4">
+    <div id="aboutBackdrop" class="fixed inset-0 bg-black/80 backdrop-blur-sm"></div>
+    <div class="surface-card modal-panel relative z-10 w-full max-w-lg p-5 space-y-4">
+      <div class="flex items-center justify-between border-b border-white/10 pb-3">
+        <div class="flex items-center gap-2.5">
+          <div class="flex h-9 w-9 items-center justify-center rounded-xl bg-crimson text-white">
+            <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+          </div>
+          <div>
+            <h3 class="text-sm font-extrabold text-white">عن منصة سينما جيت</h3>
+            <p class="text-[11px] text-zinc-400">CinemaJet Streaming Platform</p>
+          </div>
+        </div>
+        <button type="button" id="aboutCloseBtn" aria-label="إغلاق" class="flex h-8 w-8 items-center justify-center rounded-full bg-white/10 text-zinc-300 hover:bg-crimson hover:text-white transition">
+          <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+
+      <p class="text-xs text-zinc-300 leading-relaxed">
+        منصة <strong class="text-white">سينما جيت</strong> هي بوابتك الشاملة لمشاهدة وتحميل الأفلام والمسلسلات والأنمي بجودة عالية مباشرة داخل تليجرام مع مزامنة فورية للمفضلة وسجل المشاهدة.
+      </p>
+
+      <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
+        <div class="rounded-xl border border-white/10 bg-elevated p-2.5">
+          <span class="block text-[10px] text-zinc-400">الأفلام</span>
+          <span id="aboutModalMovies" class="ltr-num text-sm font-black text-white">-</span>
+        </div>
+        <div class="rounded-xl border border-white/10 bg-elevated p-2.5">
+          <span class="block text-[10px] text-zinc-400">المسلسلات</span>
+          <span id="aboutModalSeries" class="ltr-num text-sm font-black text-white">-</span>
+        </div>
+        <div class="rounded-xl border border-white/10 bg-elevated p-2.5">
+          <span class="block text-[10px] text-zinc-400">إجمالي الملفات</span>
+          <span id="aboutModalTotal" class="ltr-num text-sm font-black text-white">-</span>
+        </div>
+        <div class="rounded-xl border border-white/10 bg-elevated p-2.5">
+          <span class="block text-[10px] text-zinc-400">جاهز للبث</span>
+          <span id="aboutModalTransferred" class="ltr-num text-sm font-black text-emerald-300">-</span>
+        </div>
+      </div>
+
+      <div class="space-y-2 text-xs">
+        <div class="flex items-center justify-between rounded-xl border border-white/10 bg-elevated px-3.5 py-2.5">
+          <span class="text-zinc-300">البوت الرسمي</span>
+          <a href="https://t.me/zxeeabot" target="_blank" rel="noopener" class="ltr-num font-bold text-crimson hover:underline">@zxeeabot</a>
+        </div>
+        <div class="flex items-center justify-between rounded-xl border border-white/10 bg-elevated px-3.5 py-2.5">
+          <span class="text-zinc-300">المتجر الرسمي للبوت</span>
+          <a href="https://t.me/NitroJet3BOT" target="_blank" rel="noopener" class="ltr-num font-bold text-amberc hover:underline">@NitroJet3BOT</a>
+        </div>
+        <div class="flex items-center justify-between rounded-xl border border-white/10 bg-elevated px-3.5 py-2.5">
+          <span class="text-zinc-300">الدعم الفني وطلبات الأعمال</span>
+          <a href="https://t.me/DSAS3" target="_blank" rel="noopener" class="ltr-num font-bold text-zinc-200 hover:underline">@DSAS3</a>
+        </div>
+        <div class="flex items-center justify-between rounded-xl border border-white/10 bg-elevated px-3.5 py-2.5">
+          <span class="text-zinc-300">حالة الخادم</span>
+          <span id="aboutModalStatus" class="text-[11px] font-bold text-emerald-300">-</span>
+        </div>
+      </div>
+
+      <div class="flex justify-end gap-2 pt-1">
+        <button type="button" id="aboutModalPolicyBtn" class="btn-secondary rounded-xl px-4 py-2 text-xs">سياسة الخصوصية والشروط</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Privacy Policy / Info Dialog -->
   <div id="policyModal" class="fixed inset-0 z-50 hidden items-center justify-center p-4">
     <div id="policyBackdrop" class="fixed inset-0 bg-black/80"></div>
     <div class="surface-card relative z-10 w-full max-w-lg p-5 space-y-3">
       <div class="flex items-center justify-between">
         <h3 class="text-sm font-bold text-white">سياسة الخصوصية وشروط الاستخدام</h3>
-        <button type="button" id="policyCloseBtn" class="text-zinc-400 hover:text-white"><i data-lucide="x" class="h-4 w-4"></i></button>
+        <button type="button" id="policyCloseBtn" aria-label="إغلاق" class="text-zinc-400 hover:text-white">
+          <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
       </div>
       <div class="text-xs text-zinc-300 space-y-2 leading-relaxed">
         <p>• يتم التحقق من هويتك حصراً عبر توقيع Telegram الرسمي دون الحاجة لتسجيل حساب منفصل.</p>

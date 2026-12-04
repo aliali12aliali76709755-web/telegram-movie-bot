@@ -29,7 +29,53 @@ admin_service.DB_PATH = TEST_DB
 database.init_db()
 
 import main
+import repository
 from playwright.sync_api import sync_playwright
+
+import struct
+import zlib
+
+def _make_1x1_png() -> bytes:
+    def _chunk(tag: bytes, data: bytes) -> bytes:
+        return struct.pack("!I", len(data)) + tag + data + struct.pack("!I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+    ihdr = _chunk(b"IHDR", struct.pack("!IIBBBBB", 1, 1, 8, 6, 0, 0, 0))
+    idat = _chunk(b"IDAT", zlib.compress(b"\x00\xff\x00\x00\xff"))
+    iend = _chunk(b"IEND", b"")
+    return b"\x89PNG\r\n\x1a\n" + ihdr + idat + iend
+
+TINY_PNG_BYTES = _make_1x1_png()
+
+
+def _generate_test_webm(page) -> bytes:
+    """Generates a real ~4s playable WebM clip inside Chromium so <video>.play() runs past the 2000ms auto-hide timer."""
+    b64 = page.evaluate("""async () => {
+        const c = document.createElement('canvas');
+        c.width = 64; c.height = 64;
+        const ctx = c.getContext('2d');
+        let tick = 0;
+        const timer = setInterval(() => {
+            tick++;
+            ctx.fillStyle = tick % 2 ? '#e50914' : '#18181b';
+            ctx.fillRect(0, 0, 64, 64);
+        }, 120);
+        const stream = c.captureStream(10);
+        const rec = new MediaRecorder(stream, { mimeType: 'video/webm' });
+        const chunks = [];
+        rec.ondataavailable = (e) => { if (e.data && e.data.size > 0) chunks.push(e.data); };
+        rec.start(150);
+        await new Promise((r) => setTimeout(r, 5200));
+        clearInterval(timer);
+        rec.stop();
+        await new Promise((r) => { rec.onstop = r; });
+        const blob = new Blob(chunks, { type: 'video/webm' });
+        const buf = await blob.arrayBuffer();
+        const bytes = new Uint8Array(buf);
+        let bin = '';
+        for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+        return btoa(bin);
+    }""")
+    import base64
+    return base64.b64decode(b64)
 
 
 def sign_init_data(user_obj: dict) -> str:
@@ -57,10 +103,33 @@ def run_browser_e2e():
 
     owner_init = sign_init_data({"id": 6641619062, "first_name": "Ali", "username": "ali_owner"})
 
+    # Seed an isolated test movie with real vs missing vs broken cast profile_url & valid target_msg_id
+    qa_movie = repository.admin_create_media({
+        "title": "QA Audit Cinema",
+        "arabic_title": "فيلم التحقق الشامل",
+        "description": "وصف نظيف للفيلم التجريبي للتحقق من الصور والتحميل وإخفاء أزرار المشغل.",
+        "release_year": 2025,
+        "rating": 8.9,
+        "director": "QA Director",
+        "cast": [
+            {"name": "Valid Photo Star", "character": "Lead", "profile_url": "https://image.tmdb.org/t/p/w185/qa_valid_actor.png"},
+            {"name": "Broken Photo Star", "character": "Support", "profile_url": "https://image.tmdb.org/t/p/w185/qa_broken_actor.png"},
+            {"name": "No Photo Star", "character": "", "profile_url": ""},
+        ],
+        "status": "published",
+        "target_msg_id": 990001,
+    })
+    qa_movie_id = qa_movie["id"]
+
     try:
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True)
             context = browser.new_context(viewport={"width": 375, "height": 812}, is_mobile=True)
+
+            # Generate a real playable 3.8s WebM clip in Chromium for playback & 2s auto-hide testing
+            gen_page = context.new_page()
+            webm_bytes = _generate_test_webm(gen_page)
+            gen_page.close()
 
             # Inject Telegram.WebApp before page scripts run; block external CDNs only if offline
             context.add_init_script(f"""
@@ -78,14 +147,41 @@ def run_browser_e2e():
             """)
 
             page = context.new_page()
-            # Abort only external HTTPS CDN/poster URLs so localhost 127.0.0.1 requests bypass route IPC overhead
-            page.route("https://**/*", lambda route: route.abort())
+
+            def _handle_https(route):
+                if "qa_valid_actor.png" in route.request.url:
+                    route.fulfill(status=200, content_type="image/png", body=TINY_PNG_BYTES)
+                else:
+                    route.abort()
+
+            def _handle_stream(route):
+                url = route.request.url
+                if "download=1" in url:
+                    route.fulfill(
+                        status=200,
+                        content_type="video/mp4",
+                        headers={"Content-Disposition": 'attachment; filename="QA_Audit_Cinema.mp4"'},
+                        body=b"0" * 64,
+                    )
+                else:
+                    route.fulfill(
+                        status=200,
+                        content_type="video/webm",
+                        body=webm_bytes,
+                    )
+
+            page.route("https://**/*", _handle_https)
+            page.route("**/api/stream/**", _handle_stream)
             console_errors = []
             page_errors = []
             local_http_failures = []
+            dl_url_requests = []
+            downloads_seen = []
 
             page.on("console", lambda msg: console_errors.append(msg.text) if msg.type == "error" and "ERR_" not in msg.text else None)
             page.on("pageerror", lambda err: page_errors.append(str(err)))
+            page.on("request", lambda req: dl_url_requests.append(req.url) if "/stream-url?download=1" in req.url else None)
+            page.on("download", lambda dl: downloads_seen.append(dl.suggested_filename))
             page.on("response", lambda r: local_http_failures.append(f"{r.status} {r.url}") if r.url.startswith(base) and r.status >= 400 and "/api/stream/" not in r.url else None)
 
             page.goto(f"{base}/app", wait_until="domcontentloaded", timeout=20000)
@@ -101,20 +197,79 @@ def run_browser_e2e():
             # Ensure Telegram initData auth completed before user actions
             page.wait_for_function("document.querySelector('#accountName')?.textContent?.includes('Ali')", timeout=8000)
 
-            # Open movie modal, test Favorite toggle & Video Player DOM launch
-            first_card = page.locator("#homeMoviesRow [data-media-id]").first
-            first_id = int(first_card.get_attribute("data-media-id"))
-            first_card.click()
-            page.wait_for_selector("#movieModal:not(.hidden)", timeout=5000)
+            # Open seeded QA movie via deep link ?movie=<id> to verify Cast photos, Download, and 2s Player Auto-Hide
+            page.goto(f"{base}/app?movie={qa_movie_id}", wait_until="domcontentloaded", timeout=20000)
+            page.wait_for_selector("#movieModal:not(.hidden)", timeout=10000)
+            page.wait_for_function("document.querySelector('#accountName')?.textContent?.includes('Ali')", timeout=8000)
+
+            # 1) Verify Cast photo rendering (real profile_url <img> vs broken/missing monogram fallback)
+            page.wait_for_selector("#modalCastList img", timeout=5000)
+            page.wait_for_timeout(300)
+            cast_state = page.evaluate("""() => {
+                const cards = Array.from(document.querySelectorAll('#modalCastList > div'));
+                return cards.map(card => {
+                    const img = card.querySelector('img');
+                    const span = card.querySelector('span');
+                    return {
+                        text: card.innerText,
+                        hasImg: !!img,
+                        imgHidden: img ? img.classList.contains('hidden') : null,
+                        spanHidden: span ? span.classList.contains('hidden') : null,
+                        initials: span ? span.textContent.trim() : '',
+                    };
+                });
+            }""")
+            assert len(cast_state) == 3, f"Expected 3 cast cards, got {cast_state}"
+            assert cast_state[0]["hasImg"] and not cast_state[0]["imgHidden"] and cast_state[0]["spanHidden"], f"Valid profile_url should show img: {cast_state[0]}"
+            assert cast_state[1]["hasImg"] and cast_state[1]["imgHidden"] and not cast_state[1]["spanHidden"], f"Broken profile_url should fall back to monogram: {cast_state[1]}"
+            assert not cast_state[2]["hasImg"] and not cast_state[2]["spanHidden"] and cast_state[2]["initials"], f"Missing profile_url should show monogram only: {cast_state[2]}"
+            print("  [PASS] Cast photo rendering verified (real profile_url <img> vs broken/missing monogram fallback)")
+
+            # 2) Verify Favorite toggle & In-App Download button
             page.click("#modalFavBtn")
             page.wait_for_function("document.querySelector('#modalFavText')?.textContent?.includes('في المفضلة')", timeout=5000)
+            page.click("#modalDownloadBtn")
+            page.wait_for_function("() => Boolean(document.querySelector('#modalDownloadBtn')?.getAttribute('data-download-url'))", timeout=5000)
+            dl_attr = page.get_attribute("#modalDownloadBtn", "data-download-url") or ""
+            assert f"/api/stream/{qa_movie_id}" in dl_attr and "&download=1" in dl_attr, f"Unexpected download URL: {dl_attr}"
+            assert any(f"/api/media/{qa_movie_id}/stream-url?download=1" in u for u in dl_url_requests), f"Missing download stream-url request: {dl_url_requests}"
+            print("  [PASS] In-app download button requested /stream-url?download=1 and generated attachment link")
+
+            # 3) Verify Player launch, 2-second auto-hide controls during playback, tap reveal & pause keep-visible
+            page.evaluate("document.getElementById('modalVideoPlayer').loop = true")
             page.click("#modalPlayBtn")
             page.wait_for_selector("#modalPlayerWrapper:not(.hidden)", timeout=5000)
             page.wait_for_function("document.querySelector('#modalVideoPlayer')?.getAttribute('src')?.includes('/api/stream/')", timeout=5000)
-            player_src = page.get_attribute("#modalVideoPlayer", "src") or ""
-            assert "/api/stream/" in player_src, f"Expected authenticated stream URL, got {player_src}"
+            page.wait_for_function("() => { const v = document.getElementById('modalVideoPlayer'); return v && !v.paused && v.readyState >= 2; }", timeout=6000)
+
+            # Immediately visible while playing
+            assert not page.evaluate("document.getElementById('modalPlayerWrapper').classList.contains('controls-hidden')")
+            # After > 2000ms of playback inactivity, controls-hidden must be active
+            page.wait_for_function("document.getElementById('modalPlayerWrapper').classList.contains('controls-hidden')", timeout=4000)
+            # Tap video surface (away from center toggle) -> controls reappear & playback continues
+            page.click("#modalVideoPlayer", position={"x": 24, "y": 80})
+            assert not page.evaluate("document.getElementById('modalPlayerWrapper').classList.contains('controls-hidden')")
+            assert page.evaluate("document.getElementById('modalVideoPlayer').paused") is False
+            # Pause via center toggle -> controls stay visible past 2200ms
+            page.click("#playerCenterToggleBtn")
+            page.wait_for_timeout(2200)
+            st_after_wait = page.evaluate("(() => { const v=document.getElementById('modalVideoPlayer'); return {paused:v.paused, ended:v.ended, t:v.currentTime, hidden:document.getElementById('modalPlayerWrapper').classList.contains('controls-hidden')}; })()")
+            assert st_after_wait["paused"] is True, f"Video did not stay paused: {st_after_wait}"
+            assert not st_after_wait["hidden"], f"Controls hid while paused: {st_after_wait}"
             page.click("#modalCloseBtn")
-            print(f"  [PASS] Opened detail modal (#{first_id}), toggled Favorite & verified Player DOM")
+            print("  [PASS] Video player 2-second controls auto-hide, tap-to-show, and pause persistence verified")
+
+            # 4) Verify "عن المنصة" live stats dialog from header & Privacy Policy trigger
+            page.click("#headerAboutBtn")
+            page.wait_for_selector("#aboutModal:not(.hidden)", timeout=5000)
+            page.wait_for_function("document.querySelector('#aboutModalTotal')?.textContent?.trim() !== '—'", timeout=5000)
+            about_text = page.inner_text("#aboutModal")
+            assert "@zxeeabot" in about_text and "@NitroJet3BOT" in about_text and "@DSAS3" in about_text, "Missing official bot/support handles in About modal"
+            assert page.inner_text("#aboutModalMovies").strip() not in ("", "0", "—")
+            page.click("#aboutModalPolicyBtn")
+            page.wait_for_selector("#policyModal:not(.hidden)", timeout=5000)
+            page.click("#policyCloseBtn")
+            print("  [PASS] 'عن المنصة' live stats modal, official links & Privacy Policy verified")
 
             # Explore & Search
             page.click("#nav-explore")
@@ -125,7 +280,7 @@ def run_browser_e2e():
 
             # Library tab shows the saved favorite
             page.click("#nav-library")
-            page.wait_for_selector(f"#libraryGrid [data-media-id='{first_id}']", timeout=8000)
+            page.wait_for_selector(f"#libraryGrid [data-media-id='{qa_movie_id}']", timeout=8000)
             print("  [PASS] My Library displays Telegram-synced favorite item")
 
             # Account & Admin Panel (Owner role verified from server!)

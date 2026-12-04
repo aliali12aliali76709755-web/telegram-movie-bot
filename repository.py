@@ -785,12 +785,15 @@ def admin_create_media(data: dict) -> dict:
 
     cols = [
         "is_series", "series_title", "season_num", "episode_num",
-        "title", "clean_title", "arabic_title", "description",
+        "title", "clean_title", "arabic_title", "description", "english_description",
         "poster_url", "backdrop_url", "release_year", "rating", "genres",
-        "quality", "director", "age_rating", "language",
+        "quality", "director", "cast_json", "age_rating", "language",
         "source_chat_id", "source_msg_id", "target_msg_id", "channel_id",
         "is_cartoon", "is_transferred", "status", "updated_at",
     ]
+    cast_norm = database._normalize_cast_list(data.get("cast"), data.get("cast_json"))
+    cast_json_val = json.dumps(cast_norm, ensure_ascii=False) if cast_norm else ""
+    en_desc_val = security_service.sanitize_text(data.get("english_description") or "", 2000)
     vals = [
         is_series,
         series_title,
@@ -800,6 +803,7 @@ def admin_create_media(data: dict) -> dict:
         title,
         security_service.sanitize_text(data.get("arabic_title") or "", 200),
         security_service.sanitize_text(data.get("description") or "", 2000),
+        en_desc_val,
         poster,
         backdrop,
         release_year,
@@ -807,6 +811,7 @@ def admin_create_media(data: dict) -> dict:
         security_service.sanitize_text(data.get("genres") or "", 200),
         security_service.sanitize_text(data.get("quality") or "HD", 32),
         security_service.sanitize_text(data.get("director") or "", 120),
+        cast_json_val,
         security_service.sanitize_text(data.get("age_rating") or "", 24),
         security_service.sanitize_text(data.get("language") or "", 40),
         source_chat_id,
@@ -840,6 +845,7 @@ def admin_create_media(data: dict) -> dict:
                 "clean_title": title,
                 "arabic_title": security_service.sanitize_text(data.get("arabic_title") or "", 200),
                 "description": security_service.sanitize_text(data.get("description") or "", 2000),
+                "english_description": en_desc_val,
                 "poster_url": poster,
                 "backdrop_url": backdrop,
                 "release_year": release_year,
@@ -847,6 +853,8 @@ def admin_create_media(data: dict) -> dict:
                 "genres": security_service.sanitize_text(data.get("genres") or "", 200),
                 "quality": security_service.sanitize_text(data.get("quality") or "HD", 32),
                 "director": security_service.sanitize_text(data.get("director") or "", 120),
+                "cast": cast_norm,
+                "cast_json": cast_json_val,
                 "age_rating": security_service.sanitize_text(data.get("age_rating") or "", 24),
                 "language": security_service.sanitize_text(data.get("language") or "", 40),
                 "source_chat_id": source_chat_id,
@@ -862,6 +870,7 @@ def admin_create_media(data: dict) -> dict:
         except Exception:
             pass
 
+    database.invalidate_stats_cache()
     database.refresh_catalog_cache(force=True)
     return database.get_movie_by_id(new_id)
 
@@ -875,11 +884,15 @@ def admin_update_media(item_id: int, data: dict) -> dict | None:
     updates = {}
     for field, max_l in [
         ("clean_title", 200), ("title", 200), ("arabic_title", 200),
-        ("description", 2000), ("genres", 200), ("quality", 32),
+        ("description", 2000), ("english_description", 2000), ("genres", 200), ("quality", 32),
         ("director", 120), ("age_rating", 24), ("language", 40), ("series_title", 200),
     ]:
         if field in data and data[field] is not None:
             updates[field] = security_service.sanitize_text(data[field], max_l)
+
+    if "cast" in data or "cast_json" in data:
+        cast_norm = database._normalize_cast_list(data.get("cast"), data.get("cast_json"))
+        updates["cast_json"] = json.dumps(cast_norm, ensure_ascii=False)
 
     if "clean_title" in updates and "title" not in updates:
         updates["title"] = updates["clean_title"]
@@ -920,10 +933,14 @@ def admin_update_media(item_id: int, data: dict) -> dict | None:
     mdb = database.get_mongo_db()
     if mdb is not None:
         try:
-            mdb["media_items"].update_one({"id": mid}, {"$set": updates})
+            mongo_updates = dict(updates)
+            if "cast_json" in mongo_updates:
+                mongo_updates["cast"] = database._normalize_cast_list(None, mongo_updates["cast_json"])
+            mdb["media_items"].update_one({"id": mid}, {"$set": mongo_updates})
         except Exception:
             pass
 
+    database.invalidate_stats_cache()
     database.refresh_catalog_cache(force=True)
     return database.get_movie_by_id(mid)
 
@@ -965,6 +982,7 @@ def admin_delete_media(item_id: int, force: bool = False) -> tuple[bool, str]:
         except Exception:
             pass
 
+    database.invalidate_stats_cache()
     database.refresh_catalog_cache(force=True)
     return True, "DELETED"
 

@@ -259,8 +259,10 @@ def run_integration_and_security_tests():
         assert s_log == 200
         print("  [PASS] Server RBAC enforcement, draft/publish lifecycle, ban lockouts & watch-data delete guard")
 
-        # 7. Signed Stream Access Check
+        # 7. Signed Stream & Download Access Check
         assert http_req(f"{base}/api/stream/{sample_movie_id}")[0] == 401
+        assert http_req(f"{base}/api/stream/{sample_movie_id}?download=1")[0] == 401
+        assert http_req(f"{base}/api/media/{sample_movie_id}/stream-url?download=1")[0] == 401
         s_url, _, b_url = http_req(f"{base}/api/media/{sample_movie_id}/stream-url", headers=h_owner)
         assert s_url == 200
         stream_path = json.loads(b_url.decode())["stream_url"]
@@ -268,7 +270,24 @@ def run_integration_and_security_tests():
         # Using that stream token on a DIFFERENT movie ID must fail with 401
         wrong_st_path = re_sub_id(stream_path, sample_movie_id, 1 if sample_movie_id != 1 else 2)
         assert http_req(f"{base}{wrong_st_path}")[0] == 401
-        print("  [PASS] Scoped short-lived stream token authorization")
+        assert http_req(f"{base}{wrong_st_path}&download=1")[0] == 401
+
+        s_dl, _, b_dl = http_req(f"{base}/api/media/{sample_movie_id}/stream-url?download=1", headers=h_owner)
+        assert s_dl == 200
+        dl_payload = json.loads(b_dl.decode())
+        dl_path = dl_payload["download_url"]
+        assert "&download=1" in dl_path and dl_payload.get("filename", "").endswith(".mp4")
+
+        orig_resolve = main.resolve_media_target
+        try:
+            main.resolve_media_target = lambda mid: (12345, None, None, object(), 2048, "video/mp4")
+            s_hd, h_hd, _ = http_req(f"{base}{dl_path}", method="HEAD")
+            assert s_hd == 200, f"Expected 200 on HEAD download, got {s_hd}"
+            cd_val = h_hd.get("Content-Disposition") or h_hd.get("content-disposition") or ""
+            assert cd_val.startswith("attachment; filename="), f"Expected attachment Content-Disposition, got {cd_val!r}"
+        finally:
+            main.resolve_media_target = orig_resolve
+        print("  [PASS] Scoped short-lived stream & ?download=1 Content-Disposition authorization")
 
         # 8. Rate Limiter Burst Check on Auth
         hit_429 = False

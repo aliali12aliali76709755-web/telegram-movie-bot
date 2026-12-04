@@ -38,7 +38,43 @@
     playerSpeedIdx: 1,
     speeds: [0.75, 1.0, 1.25, 1.5, 2.0],
     controlsHideTimer: null,
+    isSeeking: false,
   };
+
+  function cleanDisplayTitle(str) {
+    if (!str) return "";
+    let s = String(str);
+    s = s.replace(/[\u{1F3AC}\u{1F4FA}\u{1F37F}\u{2728}\u{1F525}\u{1F31F}\u{1F4E2}]/gu, " ");
+    s = s.replace(/\*\*|__|~~|`/g, "");
+    s = s.replace(/https?:\/\/\S+/gi, " ");
+    s = s.replace(/@[A-Za-z0-9_]{3,}/g, " ");
+    s = s.replace(/\b(?:FaselHD|MyCima|WeCima|EgyBest|ArabSeed|Akwam|Cima4u|CimaNow|Shahed4u)\b/gi, " ");
+    s = s.replace(/^(?:مشاهدة|تحميل|فيلم|فلم|مسلسل)\s*[:\-–|]\s*/i, "");
+    s = s.replace(/\s*\|\s*(?:فاصل\s*إعلاني|ويسيما|ماي\s*سيما|عرب\s*سيد|ايجي\s*بست|حصريا).*$/i, "");
+    return s.replace(/\s+/g, " ").trim();
+  }
+
+  function cleanDisplayDescription(str) {
+    if (!str) return "";
+    let s = String(str);
+    s = s.replace(/https?:\/\/\S+/gi, " ");
+    s = s.replace(/(?:https?:\/\/)?(?:t\.me|telegram\.me|\.me|me)\/\S+/gi, " ");
+    s = s.replace(/@[A-Za-z0-9_]{3,}/g, " ");
+    s = s.replace(/(?:لمشاهدة\s+أحدث\s+الأفلام|للمزيد\s+من\s+الأفلام|تابعونا\s+على|اشترك\s+في\s+القناة|حصريا\s+على\s+موقع)[^.\n]*/gi, " ");
+    s = s.replace(/\b(?:FaselHD|MyCima|WeCima|EgyBest|ArabSeed|Akwam|Cima4u|CimaNow)\b/gi, " ");
+    s = s.replace(/\*\*|__|~~|`/g, "");
+    return s.replace(/\s+/g, " ").trim();
+  }
+
+  function getCastInitials(name) {
+    const clean = String(name || "").trim();
+    if (!clean) return "★";
+    const parts = clean.split(/\s+/).filter(Boolean);
+    if (parts.length >= 2) {
+      return (parts[0].charAt(0) + parts[1].charAt(0)).toUpperCase();
+    }
+    return clean.slice(0, 2).toUpperCase();
+  }
 
   function escapeHtml(str) {
     if (str === null || str === undefined) return "";
@@ -228,6 +264,7 @@
     } else if (viewName === "account") {
       renderAccountView();
       loadNotifications();
+      loadPlatformStatus();
     } else if (viewName === "admin") {
       loadAdminDashboard();
     }
@@ -239,7 +276,8 @@
   // 3. SHARED CARD RENDERER (SAFE HTML ESCAPED)
   // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
   function buildMediaCardHtml(m, compact = false) {
-    const title = escapeHtml(m.arabic_title || m.title || "بدون عنوان");
+    const rawTitle = cleanDisplayTitle(m.arabic_title || m.title) || "بدون عنوان";
+    const title = escapeHtml(rawTitle);
     const poster = safeUrl(m.poster_url || m.backdrop_url);
     const isSeries = Number(m.is_series) === 1;
     const widthCls = compact ? "w-32 sm:w-40 shrink-0" : "w-full";
@@ -341,12 +379,19 @@
   function renderHeroCarousel() {
     const slides = document.getElementById("heroSlides");
     const dots = document.getElementById("heroDots");
+    const prevBtn = document.getElementById("heroPrevBtn");
+    const nextBtn = document.getElementById("heroNextBtn");
     if (!slides || state.featured.length === 0) return;
 
+    state.heroIdx = 0;
+    const multi = state.featured.length > 1;
+    if (prevBtn) prevBtn.classList.toggle("sm:flex", multi);
+    if (nextBtn) nextBtn.classList.toggle("sm:flex", multi);
+
     slides.innerHTML = state.featured.map((m, idx) => {
-      const title = escapeHtml(m.arabic_title || m.title);
+      const title = escapeHtml(cleanDisplayTitle(m.arabic_title || m.title) || "عمل مميز");
       const bg = safeUrl(m.backdrop_url || m.poster_url);
-      const desc = escapeHtml(m.description || "");
+      const desc = escapeHtml(cleanDisplayDescription(m.description || ""));
       return `
         <div data-hero-idx="${idx}" class="hero-slide absolute inset-0 transition-opacity duration-500 ${idx === 0 ? "opacity-100 z-10" : "opacity-0 z-0 pointer-events-none"}">
           ${bg ? `<img src="${escapeHtml(bg)}" alt="${title}" class="h-full w-full object-cover opacity-80" onerror="this.style.opacity='0'">` : ""}
@@ -478,6 +523,10 @@
         if (grid) {
           if (state.explore.items.length === 0) {
             grid.innerHTML = "";
+            const et = document.getElementById("exploreEmptyTitle");
+            const ed = document.getElementById("exploreEmptyDesc");
+            if (et) et.textContent = "لا توجد نتائج مطابقة";
+            if (ed) ed.textContent = "جرّب تعديل كلمات البحث أو إعادة ضبط الفلاتر";
             empty?.classList.remove("hidden");
             empty?.classList.add("flex");
           } else {
@@ -528,6 +577,9 @@
     const m = res.data.movie;
     state.currentModalItem = m;
 
+    const panel = modal.querySelector(".modal-panel");
+    if (panel) panel.scrollTop = 0;
+
     const bgEl = document.getElementById("modalBackdrop");
     const posterEl = document.getElementById("modalPoster");
     const bgSrc = safeUrl(m.backdrop_url || m.poster_url);
@@ -537,9 +589,11 @@
     posterEl.style.display = pSrc ? "block" : "none";
     posterEl.src = pSrc || "";
 
-    document.getElementById("modalTitle").textContent = m.title || "بدون عنوان";
+    const cleanTitle = cleanDisplayTitle(m.title) || "بدون عنوان";
+    const cleanArTitle = cleanDisplayTitle(m.arabic_title);
+    document.getElementById("modalTitle").textContent = cleanTitle;
     const arEl = document.getElementById("modalArabicTitle");
-    arEl.textContent = m.arabic_title && m.arabic_title !== m.title ? m.arabic_title : "";
+    arEl.textContent = cleanArTitle && cleanArTitle !== cleanTitle ? cleanArTitle : "";
 
     document.getElementById("modalQualityBadge").textContent = m.quality || "HD";
     const yrEl = document.getElementById("modalYearBadge");
@@ -576,33 +630,40 @@
 
     const descEl = document.getElementById("modalDescription");
     const descSection = document.getElementById("modalDescSection");
-    if (m.description) {
-      descEl.textContent = m.description;
+    const cleanedDesc = cleanDisplayDescription(m.description || m.full_synopsis || m.english_description || "");
+    if (cleanedDesc) {
+      descEl.textContent = cleanedDesc;
       descSection.classList.remove("hidden");
     } else {
       descEl.textContent = "لا يتوفر وصف مفصل لهذا العمل في قاعدة البيانات حالياً.";
       descSection.classList.remove("hidden");
     }
 
-    // Cast & Director: show ONLY real DB entries (NO fake pool!)
+    // Cast & Director: show ONLY real DB entries with real profile_url images (NO fake stock photos!)
     const castSec = document.getElementById("modalCastSection");
     const castListEl = document.getElementById("modalCastList");
     const dirEl = document.getElementById("modalDirectorBadge");
-    const hasRealCast = Array.isArray(m.cast) && m.cast.length > 0;
+    const rawCast = Array.isArray(m.cast) ? m.cast : [];
+    const hasRealCast = rawCast.length > 0;
     const hasRealDirector = Boolean(m.director);
     if (hasRealCast || hasRealDirector) {
       castSec.classList.remove("hidden");
-      dirEl.textContent = hasRealDirector ? `إخراج: ${m.director}` : "";
+      dirEl.textContent = hasRealDirector ? `إخراج: ${cleanDisplayTitle(m.director)}` : "";
       castListEl.innerHTML = hasRealCast
-        ? m.cast.map((c) => {
-            const av = safeUrl(c.avatar || c.profile_url);
-            const nm = escapeHtml(c.name || "");
-            const ch = escapeHtml(c.character || "");
+        ? rawCast.map((entry) => {
+            const c = typeof entry === "string" ? { name: entry, character: "", profile_url: "" } : (entry || {});
+            const rawName = String(c.name || "").trim();
+            if (!rawName) return "";
+            const av = safeUrl(c.profile_url || c.avatar);
+            const nm = escapeHtml(rawName);
+            const ch = escapeHtml(String(c.character || "").trim());
+            const initials = escapeHtml(getCastInitials(rawName));
+            const fallbackCls = av ? "hidden " : "";
             return `
-              <div class="shrink-0 w-24 rounded-xl border border-white/10 bg-elevated p-2 text-center">
-                <div class="mx-auto mb-1.5 h-12 w-12 overflow-hidden rounded-full bg-surface flex items-center justify-center border border-white/15">
-                  ${av ? `<img src="${escapeHtml(av)}" alt="${nm}" class="h-full w-full object-cover" onerror="this.style.display='none'">` : ""}
-                  <span class="text-xs font-bold text-zinc-400">${escapeHtml(nm.charAt(0) || "★")}</span>
+              <div class="shrink-0 w-24 sm:w-28 rounded-xl border border-white/10 bg-elevated p-2 text-center">
+                <div class="cast-avatar-frame mx-auto mb-1.5 h-16 w-16 overflow-hidden rounded-full bg-surface border border-white/15 relative">
+                  ${av ? `<img src="${escapeHtml(av)}" alt="${nm}" loading="lazy" class="h-full w-full object-cover object-top" onerror="this.classList.add('hidden'); if(this.nextElementSibling) this.nextElementSibling.classList.remove('hidden');">` : ""}
+                  <span class="${fallbackCls}flex h-full w-full items-center justify-center text-xs font-extrabold text-zinc-300 bg-surface">${initials}</span>
                 </div>
                 <p class="text-[11px] font-bold text-white line-clamp-1">${nm}</p>
                 ${ch ? `<p class="text-[10px] text-zinc-400 line-clamp-1">${ch}</p>` : ""}
@@ -624,6 +685,11 @@
       playText.textContent = "تشغيل ومشاهدة الآن";
     }
 
+    const dlText = document.getElementById("modalDownloadText");
+    if (dlText) dlText.textContent = isSeries ? "تحميل الحلقة" : "تحميل";
+    const dlBtn = document.getElementById("modalDownloadBtn");
+    if (dlBtn) delete dlBtn.dataset.downloadUrl;
+
     updateLibraryButtons(m.id);
 
     // Series Episodes
@@ -631,6 +697,9 @@
     if (isSeries) {
       epSec.classList.remove("hidden");
       await loadSeriesEpisodes(m.series_title || m.title);
+      if (state.currentEpisodes.length > 0) {
+        document.getElementById("modalDuration").textContent = `${state.currentEpisodes.length} حلقة`;
+      }
     } else {
       epSec.classList.add("hidden");
       state.currentEpisodes = [];
@@ -645,10 +714,10 @@
     refreshIcons();
 
     if (autoPlay && !isSeries) {
-      startPlaybackForMedia(m.id, m.watch_progress?.position_sec || 0);
+      startPlaybackForMedia(m.id, m.watch_progress?.position_sec || 0, cleanArTitle || cleanTitle);
     } else if (autoPlay && isSeries && state.currentEpisodes.length > 0) {
-      const ep0 = state.currentEpisodes[0];
-      startPlaybackForMedia(ep0.id, ep0.progress?.position_sec || 0);
+      const epResume = state.currentEpisodes.find((e) => e.progress && !e.progress.completed && e.progress.position_sec >= 10) || state.currentEpisodes[0];
+      startPlaybackForMedia(epResume.id, epResume.progress?.position_sec || 0, epResume.title);
     }
   }
 
@@ -703,6 +772,7 @@
     const eps = state.currentEpisodes.filter((e) => Number(e.season_num || 1) === state.currentSeason);
     listEl.innerHTML = eps.map((ep) => {
       const prog = ep.progress;
+      const epCleanTitle = cleanDisplayTitle(ep.title) || `الحلقة ${ep.episode_num || 1}`;
       let statusBadge = "";
       if (prog && prog.completed) {
         statusBadge = `<span class="text-[10px] font-bold text-emerald-400">تمت المشاهدة</span>`;
@@ -714,17 +784,23 @@
           <div class="min-w-0">
             <div class="flex items-center gap-2">
               <span class="rounded bg-crimson/20 px-2 py-0.5 text-[10px] font-bold text-red-300 ltr-num">E${String(ep.episode_num || 1).padStart(2, "0")}</span>
-              <span class="text-xs font-bold text-white truncate">${escapeHtml(ep.title)}</span>
+              <span class="text-xs font-bold text-white truncate">${escapeHtml(epCleanTitle)}</span>
             </div>
             <div class="mt-1 flex items-center gap-2 text-[10px] text-zinc-400 ltr-num">
               <span>${escapeHtml(ep.quality || "HD")}</span>
               ${statusBadge}
             </div>
           </div>
-          <button type="button" data-play-ep-id="${Number(ep.id)}" data-resume-sec="${Number(prog?.position_sec || 0)}" class="btn-primary shrink-0 flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs">
-            <i data-lucide="play" class="h-3.5 w-3.5 fill-white"></i>
-            <span>تشغيل</span>
-          </button>
+          <div class="flex shrink-0 items-center gap-1.5">
+            <button type="button" data-download-ep-id="${Number(ep.id)}" data-ep-title="${escapeHtml(epCleanTitle)}" title="تحميل الحلقة" class="btn-secondary flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs">
+              <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+              <span class="hidden sm:inline">تحميل</span>
+            </button>
+            <button type="button" data-play-ep-id="${Number(ep.id)}" data-ep-title="${escapeHtml(epCleanTitle)}" data-resume-sec="${Number(prog?.position_sec || 0)}" class="btn-primary flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs">
+              <svg class="h-3.5 w-3.5 fill-white" viewBox="0 0 24 24"><polygon points="6 3 20 12 6 21 6 3"/></svg>
+              <span>تشغيل</span>
+            </button>
+          </div>
         </div>
       `;
     }).join("");
@@ -746,20 +822,116 @@
   }
 
   // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-  // 7. SIGNED STREAM PLAYER & PROGRESS TRACKING
+  // 7. SIGNED STREAM PLAYER, 2S AUTO-HIDE CONTROLS & IN-APP DOWNLOAD
   // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-  async function startPlaybackForMedia(mediaId, resumeAtSec = 0) {
+  function clearControlsHideTimer() {
+    if (state.controlsHideTimer) {
+      clearTimeout(state.controlsHideTimer);
+      state.controlsHideTimer = null;
+    }
+  }
+
+  function hidePlayerControls() {
+    clearControlsHideTimer();
+    const wrapper = document.getElementById("modalPlayerWrapper");
+    const video = document.getElementById("modalVideoPlayer");
+    if (!wrapper) return;
+    if (video && (video.paused || video.ended)) return;
+    wrapper.classList.add("controls-hidden");
+  }
+
+  function showPlayerControls(autoHideIfPlaying = true) {
+    clearControlsHideTimer();
+    const wrapper = document.getElementById("modalPlayerWrapper");
+    const video = document.getElementById("modalVideoPlayer");
+    if (!wrapper) return;
+    wrapper.classList.remove("controls-hidden");
+    if (autoHideIfPlaying && video && !video.paused && !video.ended) {
+      state.controlsHideTimer = setTimeout(() => {
+        hidePlayerControls();
+      }, 2000);
+    }
+  }
+
+  async function downloadMedia(mediaId, labelTitle = "", triggerBtn = null) {
+    haptic("light");
+    const mid = Number(mediaId);
+    if (!mid) return;
+
+    const origHtml = triggerBtn ? triggerBtn.innerHTML : null;
+    if (triggerBtn) triggerBtn.disabled = true;
+
+    try {
+      const res = await apiFetch(`/api/media/${mid}/stream-url?download=1`);
+      if (!res.ok || !res.data.stream_url) {
+        if (res.status === 401) {
+          showNotice(
+            "التحميل المباشر متاح داخل تطبيق تليجرام فقط لحماية حسابك والمحتوى.",
+            "فتح البوت",
+            () => window.open("https://t.me/zxeeabot", "_blank")
+          );
+        } else {
+          showNotice(res.data.message || "مصدر التحميل غير متاح حالياً.");
+        }
+        return;
+      }
+
+      const dlUrl = res.data.download_url || res.data.stream_url;
+      if (triggerBtn) {
+        triggerBtn.dataset.downloadUrl = dlUrl;
+        triggerBtn.setAttribute("data-download-url", dlUrl);
+      }
+
+      const fullUrl = new URL(dlUrl, window.location.origin).href;
+      const fallbackName = res.data.filename || `${(cleanDisplayTitle(labelTitle) || "CinemaJet_" + mid).replace(/[\\/:*?"<>|]+/g, "_")}.mp4`;
+
+      const a = document.createElement("a");
+      a.href = fullUrl;
+      a.setAttribute("download", fallbackName);
+      a.rel = "noopener";
+      a.style.display = "none";
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(() => a.remove(), 250);
+    } catch (_) {
+      showNotice("تعذر بدء التحميل، يرجى المحاولة مرة أخرى.");
+    } finally {
+      if (triggerBtn) {
+        triggerBtn.disabled = false;
+        if (origHtml !== null) triggerBtn.innerHTML = origHtml;
+      }
+    }
+  }
+
+  async function startPlaybackForMedia(mediaId, resumeAtSec = 0, labelTitle = "") {
     haptic("medium");
     const wrapper = document.getElementById("modalPlayerWrapper");
     const video = document.getElementById("modalVideoPlayer");
     const spinner = document.getElementById("playerSpinner");
     const errOverlay = document.getElementById("playerErrorOverlay");
     const errMsg = document.getElementById("playerErrorMsg");
+    const titleEl = document.getElementById("playerMediaTitle");
 
     if (!wrapper || !video) return;
     wrapper.classList.remove("hidden");
     errOverlay?.classList.add("hidden");
     spinner?.classList.remove("hidden");
+    showPlayerControls(false);
+
+    if (titleEl) {
+      titleEl.textContent = cleanDisplayTitle(
+        labelTitle || state.currentModalItem?.arabic_title || state.currentModalItem?.title || ""
+      );
+    }
+
+    const progBar = document.getElementById("playerProgressBar");
+    const bufBar = document.getElementById("playerBufferBar");
+    const seekInput = document.getElementById("playerSeekInput");
+    if (progBar) progBar.style.width = "0%";
+    if (bufBar) bufBar.style.width = "0%";
+    if (seekInput) seekInput.value = "0";
+    document.getElementById("playerCurTime").textContent = "00:00";
+    document.getElementById("playerDurTime").textContent = "00:00";
 
     state.currentPlayingMediaId = Number(mediaId);
     const res = await apiFetch(`/api/media/${Number(mediaId)}/stream-url`);
@@ -784,15 +956,18 @@
       p.then(() => {
         spinner?.classList.add("hidden");
         updatePlayerPlayIcon(true);
+        showPlayerControls(true);
       }).catch(() => {
         spinner?.classList.add("hidden");
         updatePlayerPlayIcon(false);
+        showPlayerControls(false);
       });
     }
     wrapper.scrollIntoView({ behavior: "smooth", block: "nearest" });
   }
 
   function stopPlayer() {
+    clearControlsHideTimer();
     saveWatchProgressNow();
     const wrapper = document.getElementById("modalPlayerWrapper");
     const video = document.getElementById("modalVideoPlayer");
@@ -802,6 +977,8 @@
       video.load();
     }
     state.currentPlayingMediaId = null;
+    updatePlayerPlayIcon(false);
+    wrapper?.classList.remove("controls-hidden");
     wrapper?.classList.add("hidden");
   }
 
@@ -823,14 +1000,14 @@
   }
 
   function updatePlayerPlayIcon(isPlaying) {
-    const icon = document.getElementById("playerPlayIcon");
-    if (icon) {
-      icon.setAttribute("data-lucide", isPlaying ? "pause" : "play");
-      refreshIcons();
-    }
+    document.getElementById("playerPlaySvg")?.classList.toggle("hidden", isPlaying);
+    document.getElementById("playerPauseSvg")?.classList.toggle("hidden", !isPlaying);
+    document.getElementById("playerCenterPlaySvg")?.classList.toggle("hidden", isPlaying);
+    document.getElementById("playerCenterPauseSvg")?.classList.toggle("hidden", !isPlaying);
   }
 
   function bindPlayerEvents() {
+    const wrapper = document.getElementById("modalPlayerWrapper");
     const video = document.getElementById("modalVideoPlayer");
     const spinner = document.getElementById("playerSpinner");
     const seekInput = document.getElementById("playerSeekInput");
@@ -850,7 +1027,7 @@
         const pct = (video.currentTime / video.duration) * 100;
         const bar = document.getElementById("playerProgressBar");
         if (bar) bar.style.width = `${pct}%`;
-        if (seekInput) seekInput.value = String(pct.toFixed(1));
+        if (seekInput && !state.isSeeking) seekInput.value = String(pct.toFixed(1));
         document.getElementById("playerCurTime").textContent = formatTime(video.currentTime);
         document.getElementById("playerDurTime").textContent = formatTime(video.duration);
         if (Date.now() - state.lastProgressSaveTs > 8000) {
@@ -860,57 +1037,139 @@
     });
 
     video.addEventListener("waiting", () => spinner?.classList.remove("hidden"));
+    video.addEventListener("canplay", () => spinner?.classList.add("hidden"));
+    video.addEventListener("play", () => {
+      updatePlayerPlayIcon(true);
+      showPlayerControls(true);
+    });
     video.addEventListener("playing", () => {
       spinner?.classList.add("hidden");
       updatePlayerPlayIcon(true);
+      showPlayerControls(true);
     });
     video.addEventListener("pause", () => {
       updatePlayerPlayIcon(false);
+      showPlayerControls(false);
       saveWatchProgressNow();
     });
     video.addEventListener("ended", () => {
       saveWatchProgressNow();
       updatePlayerPlayIcon(false);
+      showPlayerControls(false);
     });
     video.addEventListener("error", () => {
       spinner?.classList.add("hidden");
+      showPlayerControls(false);
       document.getElementById("playerErrorOverlay")?.classList.remove("hidden");
       document.getElementById("playerErrorMsg").textContent = "تعذر تشغيل مصدر الفيديو أو انقطع الاتصال.";
     });
 
+    // Tapping video surface reveals controls + center toggle cleanly for 2s
+    video.addEventListener("click", (e) => {
+      e.stopPropagation();
+      showPlayerControls(true);
+    });
+    video.addEventListener("touchstart", () => {
+      showPlayerControls(true);
+    }, { passive: true });
+
+    // Center play/pause overlay toggle
+    document.getElementById("playerCenterToggleBtn")?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (video.paused || video.ended) {
+        const p = video.play();
+        if (p && typeof p.catch === "function") p.catch(() => {});
+      } else {
+        video.pause();
+      }
+      showPlayerControls(true);
+    });
+
+    // Keep controls alive while interacting with bars
+    document.getElementById("playerControls")?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      showPlayerControls(true);
+    });
+    document.getElementById("playerTopBar")?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      showPlayerControls(true);
+    });
+
+    if (wrapper) {
+      let lastMoveTs = 0;
+      wrapper.addEventListener("mousemove", (e) => {
+        if (e.movementX === 0 && e.movementY === 0) return;
+        const now = Date.now();
+        if (now - lastMoveTs < 150) return;
+        lastMoveTs = now;
+        showPlayerControls(true);
+      });
+    }
+
     if (seekInput) {
+      const startSeek = () => {
+        state.isSeeking = true;
+        showPlayerControls(true);
+      };
+      const endSeek = () => {
+        state.isSeeking = false;
+        showPlayerControls(true);
+      };
+      seekInput.addEventListener("pointerdown", startSeek);
+      seekInput.addEventListener("touchstart", startSeek, { passive: true });
+      seekInput.addEventListener("pointerup", endSeek);
+      seekInput.addEventListener("touchend", endSeek);
+      seekInput.addEventListener("change", endSeek);
       seekInput.addEventListener("input", (e) => {
+        showPlayerControls(true);
         if (video.duration > 0) {
-          video.currentTime = (parseFloat(e.target.value) / 100) * video.duration;
+          const pct = parseFloat(e.target.value);
+          const targetTime = (pct / 100) * video.duration;
+          video.currentTime = targetTime;
+          const bar = document.getElementById("playerProgressBar");
+          if (bar) bar.style.width = `${pct}%`;
+          document.getElementById("playerCurTime").textContent = formatTime(targetTime);
         }
       });
     }
 
-    document.getElementById("playerPlayPauseBtn")?.addEventListener("click", () => {
-      if (video.paused) video.play();
-      else video.pause();
+    document.getElementById("playerPlayPauseBtn")?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (video.paused || video.ended) {
+        const p = video.play();
+        if (p && typeof p.catch === "function") p.catch(() => {});
+      } else {
+        video.pause();
+      }
+      showPlayerControls(true);
     });
-    document.getElementById("playerRewindBtn")?.addEventListener("click", () => {
+    document.getElementById("playerRewindBtn")?.addEventListener("click", (e) => {
+      e.stopPropagation();
       video.currentTime = Math.max(0, video.currentTime - 10);
+      showPlayerControls(true);
     });
-    document.getElementById("playerForwardBtn")?.addEventListener("click", () => {
+    document.getElementById("playerForwardBtn")?.addEventListener("click", (e) => {
+      e.stopPropagation();
       video.currentTime = Math.min(video.duration || 0, video.currentTime + 10);
+      showPlayerControls(true);
     });
-    document.getElementById("playerSpeedBtn")?.addEventListener("click", () => {
+    document.getElementById("playerSpeedBtn")?.addEventListener("click", (e) => {
+      e.stopPropagation();
       state.playerSpeedIdx = (state.playerSpeedIdx + 1) % state.speeds.length;
       const spd = state.speeds[state.playerSpeedIdx];
       video.playbackRate = spd;
       document.getElementById("playerSpeedBtn").textContent = `${spd}x`;
+      showPlayerControls(true);
     });
-    document.getElementById("playerMuteBtn")?.addEventListener("click", () => {
+    document.getElementById("playerMuteBtn")?.addEventListener("click", (e) => {
+      e.stopPropagation();
       video.muted = !video.muted;
-      const ic = document.getElementById("playerVolIcon");
-      if (ic) {
-        ic.setAttribute("data-lucide", video.muted ? "volume-x" : "volume-2");
-        refreshIcons();
-      }
+      document.getElementById("playerVolOnSvg")?.classList.toggle("hidden", video.muted);
+      document.getElementById("playerVolOffSvg")?.classList.toggle("hidden", !video.muted);
+      showPlayerControls(true);
     });
-    document.getElementById("playerFullBtn")?.addEventListener("click", () => {
+    document.getElementById("playerFullBtn")?.addEventListener("click", (e) => {
+      e.stopPropagation();
       const wrap = document.getElementById("modalPlayerWrapper");
       if (!document.fullscreenElement) {
         if (wrap.requestFullscreen) wrap.requestFullscreen();
@@ -918,7 +1177,18 @@
       } else if (document.exitFullscreen) {
         document.exitFullscreen();
       }
+      showPlayerControls(true);
     });
+    const onPlayerDownload = (e) => {
+      e.stopPropagation();
+      const mid = state.currentPlayingMediaId || state.currentModalItem?.id;
+      const title = document.getElementById("playerMediaTitle")?.textContent || state.currentModalItem?.title || "";
+      if (mid) downloadMedia(mid, title, e.currentTarget);
+      showPlayerControls(true);
+    };
+    document.getElementById("playerDownloadBtn")?.addEventListener("click", onPlayerDownload);
+    document.getElementById("playerTopDownloadBtn")?.addEventListener("click", onPlayerDownload);
+
     document.getElementById("playerRetryBtn")?.addEventListener("click", () => {
       if (state.currentPlayingMediaId) startPlaybackForMedia(state.currentPlayingMediaId, video.currentTime || 0);
     });
@@ -1268,7 +1538,21 @@
 
     const epPlay = e.target.closest("[data-play-ep-id]");
     if (epPlay) {
-      startPlaybackForMedia(Number(epPlay.getAttribute("data-play-ep-id")), Number(epPlay.getAttribute("data-resume-sec") || 0));
+      startPlaybackForMedia(
+        Number(epPlay.getAttribute("data-play-ep-id")),
+        Number(epPlay.getAttribute("data-resume-sec") || 0),
+        epPlay.getAttribute("data-ep-title") || ""
+      );
+      return;
+    }
+
+    const epDownload = e.target.closest("[data-download-ep-id]");
+    if (epDownload) {
+      downloadMedia(
+        Number(epDownload.getAttribute("data-download-ep-id")),
+        epDownload.getAttribute("data-ep-title") || "",
+        epDownload
+      );
       return;
     }
 
@@ -1306,6 +1590,8 @@
       if (res.ok && res.data.movie) {
         const m = res.data.movie;
         document.getElementById("admEditId").value = m.id;
+        const fTitle = document.getElementById("admFormTitle");
+        if (fTitle) fTitle.textContent = `تعديل عمل #${m.id}`;
         document.getElementById("admFieldTitle").value = m.title || "";
         document.getElementById("admFieldArTitle").value = m.arabic_title || "";
         document.getElementById("admFieldPoster").value = m.poster_url || "";
@@ -1343,11 +1629,83 @@
     }
   });
 
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      const aboutM = document.getElementById("aboutModal");
+      const policyM = document.getElementById("policyModal");
+      const movieM = document.getElementById("movieModal");
+      if (aboutM && !aboutM.classList.contains("hidden")) {
+        closeAboutModal();
+      } else if (policyM && !policyM.classList.contains("hidden")) {
+        policyM.classList.add("hidden");
+        policyM.classList.remove("flex");
+      } else if (movieM && !movieM.classList.contains("hidden")) {
+        closeModal();
+      }
+      return;
+    }
+    if ((e.key === "Enter" || e.key === " ") && e.target?.matches("[data-media-id]")) {
+      e.preventDefault();
+      openMovieDetails(Number(e.target.getAttribute("data-media-id")));
+    }
+  });
+
+  async function loadPlatformStatus() {
+    try {
+      const res = await apiFetch("/status");
+      if (!res.ok || !res.data) return;
+      const stats = res.data.stats || {};
+      const movies = Number(stats.total_movies || 0).toLocaleString("en-US");
+      const series = Number(stats.total_series || 0).toLocaleString("en-US");
+      const total = Number(stats.total || 0).toLocaleString("en-US");
+      const transferred = Number(stats.transferred || 0).toLocaleString("en-US");
+      const botConnected = res.data.bot === "connected";
+      const statusLabel = botConnected ? "متصل ويعمل" : "جاهز (واجهة الويب)";
+
+      const setTxt = (id, val) => {
+        const el = document.getElementById(id);
+        if (el) el.textContent = val;
+      };
+      setTxt("aboutStatMovies", movies);
+      setTxt("aboutStatSeries", series);
+      setTxt("aboutStatTotal", total);
+      setTxt("aboutStatTransferred", transferred);
+      setTxt("aboutBotStatus", statusLabel);
+
+      setTxt("aboutModalMovies", movies);
+      setTxt("aboutModalSeries", series);
+      setTxt("aboutModalTotal", total);
+      setTxt("aboutModalTransferred", transferred);
+      setTxt("aboutModalStatus", `${statusLabel} • قاعدة البيانات: ${res.data.database || "متصلة"}`);
+    } catch (_) {}
+  }
+
+  function openAboutModal() {
+    haptic();
+    const modal = document.getElementById("aboutModal");
+    if (!modal) return;
+    modal.classList.remove("hidden");
+    modal.classList.add("flex");
+    loadPlatformStatus();
+  }
+
+  function closeAboutModal() {
+    const modal = document.getElementById("aboutModal");
+    if (!modal) return;
+    modal.classList.add("hidden");
+    modal.classList.remove("flex");
+  }
+
   function syncExploreControls() {
     document.querySelectorAll(".type-pill").forEach((b) => {
       const on = b.getAttribute("data-type") === state.explore.type;
       b.className = `type-pill rounded-lg py-2 text-xs font-bold ${on ? "bg-crimson text-white" : "text-zinc-400 hover:text-white"}`;
     });
+    document.querySelectorAll(".genre-pill").forEach((p) => {
+      const on = p.getAttribute("data-genre") === state.explore.genre;
+      p.className = `genre-pill shrink-0 rounded-xl px-3.5 py-1.5 text-xs font-semibold border ${on ? "bg-crimson border-crimson text-white" : "bg-surface border-white/10 text-zinc-300"}`;
+    });
+    document.getElementById("exploreClearSearchBtn")?.classList.toggle("hidden", !state.explore.query);
     const sortSel = document.getElementById("exploreSortSelect");
     if (sortSel) sortSel.value = state.explore.sort;
     const yrSel = document.getElementById("exploreYearSelect");
@@ -1359,10 +1717,25 @@
     bindPlayerEvents();
     loadHomeScreen();
     initExploreFilters();
+    loadPlatformStatus();
     initTelegramAndAuth();
 
     window.addEventListener("offline", () => showNotice("انقطع الاتصال بالإنترنت. يرجى التحقق من الشبكة."));
     window.addEventListener("online", () => hideNotice());
+
+    document.getElementById("headerAboutBtn")?.addEventListener("click", openAboutModal);
+    document.getElementById("accountOpenAboutModalBtn")?.addEventListener("click", openAboutModal);
+    document.getElementById("aboutCloseBtn")?.addEventListener("click", closeAboutModal);
+    document.getElementById("aboutBackdrop")?.addEventListener("click", closeAboutModal);
+    document.getElementById("aboutModalPolicyBtn")?.addEventListener("click", () => {
+      closeAboutModal();
+      document.getElementById("policyModal")?.classList.remove("hidden");
+      document.getElementById("policyModal")?.classList.add("flex");
+    });
+    document.getElementById("accountAboutPolicyBtn")?.addEventListener("click", () => {
+      document.getElementById("policyModal")?.classList.remove("hidden");
+      document.getElementById("policyModal")?.classList.add("flex");
+    });
 
     document.getElementById("heroPrevBtn")?.addEventListener("click", () => {
       if (state.featured.length) goToHero((state.heroIdx - 1 + state.featured.length) % state.featured.length);
@@ -1411,11 +1784,30 @@
     document.getElementById("modalPlayBtn")?.addEventListener("click", () => {
       const m = state.currentModalItem;
       if (!m) return;
-      if (Number(m.is_series) === 1 && state.currentEpisodes.length > 0) {
-        const ep0 = state.currentEpisodes[0];
-        startPlaybackForMedia(ep0.id, ep0.progress?.position_sec || 0);
+      if (Number(m.is_series) === 1) {
+        if (state.currentEpisodes.length > 0) {
+          const epResume = state.currentEpisodes.find((e) => e.progress && !e.progress.completed && e.progress.position_sec >= 10) || state.currentEpisodes[0];
+          startPlaybackForMedia(epResume.id, epResume.progress?.position_sec || 0, epResume.title);
+        } else {
+          document.getElementById("modalEpisodesSection")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+          showNotice("لا توجد حلقات قابلة للتشغيل لهذا المسلسل حالياً.");
+        }
       } else {
-        startPlaybackForMedia(m.id, m.watch_progress?.position_sec || 0);
+        startPlaybackForMedia(m.id, m.watch_progress?.position_sec || 0, m.arabic_title || m.title);
+      }
+    });
+    document.getElementById("modalDownloadBtn")?.addEventListener("click", (e) => {
+      const m = state.currentModalItem;
+      if (!m) return;
+      if (Number(m.is_series) === 1) {
+        const activeEp = state.currentEpisodes.find((ep) => Number(ep.id) === Number(state.currentPlayingMediaId)) || state.currentEpisodes[0];
+        if (activeEp) {
+          downloadMedia(activeEp.id, activeEp.title, e.currentTarget);
+        } else {
+          showNotice("اختر الحلقة المطلوبة من قائمة الحلقات للتحميل.");
+        }
+      } else {
+        downloadMedia(m.id, m.arabic_title || m.title, e.currentTarget);
       }
     });
     document.getElementById("modalFavBtn")?.addEventListener("click", () => {
@@ -1428,7 +1820,7 @@
       const m = state.currentModalItem;
       if (!m) return;
       const shareUrl = `https://t.me/zxeeabot?start=movie_${m.id}`;
-      const shareText = `${m.arabic_title || m.title} عبر سينما جيت @zxeeabot`;
+      const shareText = `${cleanDisplayTitle(m.arabic_title || m.title)} عبر سينما جيت @zxeeabot`;
       const tgUrl = `https://t.me/share/url?url=${encodeURIComponent(shareUrl)}&text=${encodeURIComponent(shareText)}`;
       if (tg && tg.openTelegramLink) tg.openTelegramLink(tgUrl);
       else window.open(tgUrl, "_blank");
@@ -1441,7 +1833,10 @@
     });
 
     document.getElementById("prefNotifToggle")?.addEventListener("click", async () => {
-      if (!state.user) return;
+      if (!state.user) {
+        showNotice("يرجى فتح التطبيق من داخل تليجرام لتعديل تفضيلات الإشعارات.", "فتح البوت", () => window.open("https://t.me/zxeeabot", "_blank"));
+        return;
+      }
       const next = Number(state.preferences.notifications_enabled) === 1 ? 0 : 1;
       const res = await apiFetch("/api/user/preferences", { method: "POST", body: { notifications_enabled: next } });
       if (res.ok && res.data.preferences) {
@@ -1464,7 +1859,10 @@
     });
 
     document.getElementById("deleteMyDataBtn")?.addEventListener("click", async () => {
-      if (!state.user) return;
+      if (!state.user) {
+        showNotice("لا توجد جلسة مسجلة لحذف بياناتها. افتح التطبيق من داخل تليجرام أولاً.", "فتح البوت", () => window.open("https://t.me/zxeeabot", "_blank"));
+        return;
+      }
       if (!confirm("تحذير: سيتم حذف المفضلة، قائمة المشاهدة، وسجل التقدم نهائياً. هل أنت متأكد؟")) return;
       const res = await apiFetch("/api/user/account-data", { method: "DELETE" });
       if (res.ok) {
@@ -1481,6 +1879,8 @@
     document.getElementById("adminUserSearch")?.addEventListener("input", () => loadAdminUsers());
     document.getElementById("adminShowAddFormBtn")?.addEventListener("click", () => {
       document.getElementById("admEditId").value = "";
+      const fTitle = document.getElementById("admFormTitle");
+      if (fTitle) fTitle.textContent = "إضافة عمل جديد";
       document.getElementById("adminContentForm").reset();
       document.getElementById("adminContentForm").classList.remove("hidden");
     });
