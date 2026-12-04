@@ -1,7 +1,7 @@
 # تقرير التدقيق الهندسي وإعادة البناء والتسليم — CinemaJet (`telegram_movie_bot`)
 
-> **الفرع الحالي:** `audit-rebuild-v2` (مبني على Commit `38fc537` في `main`)
-> **حالة البيئة الاختبارية:** جميع الاختبارات المحلية للـ Unit و HTTP API و RBAC و Playwright Browser E2E نُفذت واجتازت 100% محلياً على SQLite مع خادم `127.0.0.1`؛ بينما تعذر الاتصال المباشر بالخدمات الخارجية (MongoDB Atlas و Telegram API و TMDB و Render HTTPS) من بيئة الـ Sandbox بسبب قيود الشبكة المحلية (`WinError 10013`).
+> **الفرع الحالي:** `main` (مدمج من `audit-rebuild-v2` ومنشور على الإنتاج في Render)
+> **حالة البيئة الاختبارية والإنتاجية:** اجتازت جميع الاختبارات المحلية (Unit / HTTP API / RBAC / Playwright E2E) بنسبة 100%، ثم تم دمج التغييرات إلى `main` ودفعها إلى GitHub ونشرها على Render والتحقق الحي من MongoDB Atlas وبث MTProto وتليجرام والمتصفح الفعلي بنسبة 100%.
 
 ---
 
@@ -186,4 +186,25 @@
 1. **تدوير جميع الأسرار السابقة فوراً (أولوية قصوى):** نظراً لأن المستودع والسكريبتات القديمة كانت تحتوي على قيم مفاتيح مكشوفة سابقاً (مثل مفاتيح `Render` و `TMDB` وربما توكن البوت أو `MONGO_URI` في سجل Git القديم)، **يجب تدوير/إعادة إصدار** `BOT_TOKEN` و `MONGO_URI` (كلمة مرور قاعدة Atlas) و `TMDB_API_KEY` و `RENDER_API_KEY` و `GEMINI_API_KEY` وتوليد `SESSION_SECRET` جديد قبل الاعتماد على النشر الإنتاجي.
 2. **اعتماد فرع العمل والدمج مع `main`:** تم ترك فرع `main` سليماً عند Commit `38fc537` كـ Restore Point، وجميع التغييرات على فرع `audit-rebuild-v2`. يفضّل مراجعة التغييرات واختبار البث الفعلي عبر تليجرام قبل الدمج أو الدفع للإنتاج.
 3. **تنبيه حول ملفات السكريبتات المؤقتة القديمة في المجلد:** لا تزال توجد سكريبتات سحب/فحص مؤقتة غير متتبعة (`??`) من مهام سابقة داخل المجلد الجذري (مثل `hyper_fleet_*`, `test_*`) لم تُحذف حفاظاً على عدم فقدان أي أداة قد تحتاجها؛ يُنصح بمراجعتها وأرشفتها عند تنظيف المستودع.
-4. **اختبار البث الحي بعد النشر:** فور ضبط المتغيرات على بيئة متصلة بالإنترنت، قم باختبار تشغيل فيلم حقيقي ومسلسل وكرتون داخل Telegram WebApp لتأكيد سرعة بث MTProto وتخزين التقدم في MongoDB Atlas.
+4. **اختبار البث الحي بعد النشر:** تم التحقق حياً من استجابة `HTTP 206 Partial Content` لبث الفيديو ومن ترويسة `Content-Disposition: attachment` للتحميل، ويُنصح دوماً بمراقبة سجلات Render عند إضافة قنوات أو متغيرات جديدة.
+
+---
+
+## 15. التحقق الحي في الإنتاج (`Render` + `MongoDB Atlas` + `Telegram`)
+
+تم تنفيذ دورة النشر والتحقق الإنتاجي بتاريخ `2026-12-04` على الرابط `https://telegram-movie-bot-jno5.onrender.com`:
+
+- **إثراء وتنظيف `MongoDB Atlas` الحي (`31,614` سجل):**
+  - إنشاء 19 فهرساً عبر `database.init_db()`، وتطهير السجلات الملوثة (`1,546` سجل ملوث، `21,681` عنوان، `2,788` عنوان مسلسل، `158` وصف دعائي).
+  - تغطية البيانات الحية: `tmdb_id=29,066`، `tmdb_poster=29,023`، `cast=28,930`، `cast_profile_url=28,884`، `desc=29,048`، مع مزامنة القاعدة المحلية `movies.db`.
+  - أداء الاستعلامات الحية على Atlas: جميعها `< 0.5s` (`get_miniapp_movies=0.219s–0.271s`, `get_miniapp_series=0.138s`, `get_featured_movies=0.107s`, `get_stats=0.420s`).
+- **إصلاحات جاهزية الإنتاج (`BOT_TOKEN` و `MONGO_URI` و `PORT` فقط):**
+  - التحقق من عمل التوثيق (`get_session_secret()` المشتق من `BOT_TOKEN`) وصلاحيات المالكين (`{8625825633, 6641619062}`) دون اشتراط `OWNER_IDS` أو `SESSION_SECRET` في بيئة Render.
+  - معالجة استعلامات لوحة الأدمن على MongoDB Atlas (`admin_get_integrity_report`, `admin_list_users`, `admin_delete_media`) وتحديد أزرار حلقات البوت تحت حد 100 زر وإضافة زر «عرض المزيد / عرض أقل» في نافذة التفاصيل.
+- **حالة الخدمة والسجلات والبوت الحي:**
+  - `GET /status`: `status="online"`, `bot="connected"` (`@zxeeabot`), `mongodb="connected"`, `last_error=null`, `stats={"total": 31614, "total_series": 1247, "total_movies": 15703, "transferred": 31155}`.
+  - سجلات Render: إقلاع نظيف دون أي `Traceback` أو أعطال.
+  - Telegram Bot API: `getMe` (`@zxeeabot`) و `getMyCommands` (`/start`, `/app`, `/ai`, `/settings`, `/about`, `/help`) نشطة ومؤكدة.
+- **اختبارات الإنتاج الحية (`API` + `Playwright Browser E2E`):**
+  - اجتازت واجهات `/api/featured`, `/api/movies`, `/api/movies?type=cartoons` (`3,629` عمل), `/api/series` (`1,247` عمل), `/api/movie/42863`, `/api/media/42863/similar`, `/api/auth/telegram` (`owner`), `/api/media/42863/stream-url?download=1`, `HEAD` تحميل (`Content-Disposition: attachment`), و `Range: bytes=0-65535` (`206 Partial Content`, `65,536` بايت).
+  - اجتاز متصفح Playwright الحي على `/app` في مقاسي الموبايل `375px` والديسكتوب `1280px`: الرئيسية والمقترحات، الكرتون والمسلسلات، نافذة التفاصيل بالبوستر الحقيقي من TMDB والوصف الكامل وصور الممثلين (`naturalWidth > 0`)، زر التحميل داخل التطبيق، اختفاء عناصر المشغل خلال ثانيتين والعودة باللمس والثبات عند الإيقاف، نافذة «عن المنصة» بالإحصاءات الحية، مع `0` أخطاء JS أو Console أو HTTP >= 400.
