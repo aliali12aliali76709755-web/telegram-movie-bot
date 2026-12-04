@@ -15,6 +15,7 @@ from telethon.errors import (
     ChannelInvalidError
 )
 import admin_service
+import security_service
 
 def get_bot_token() -> str:
     token = os.environ.get("BOT_TOKEN", "").strip()
@@ -43,6 +44,16 @@ def _get_owner_ids() -> set:
             if part.isdigit():
                 owners.add(int(part))
     return owners
+
+def is_owner(user_id: int) -> bool:
+    if user_id is None:
+        return False
+    try:
+        uid = int(user_id)
+    except (TypeError, ValueError):
+        return False
+    return uid in _get_owner_ids()
+
 
 def is_admin(user_id: int) -> bool:
     if user_id is None:
@@ -354,9 +365,11 @@ def get_fsub_view():
         ch_type = ch.get('channel_type', 'channel')
         t_icon = '📢' if ch_type == 'channel' else ('👥' if ch_type == 'group' else '🤖')
         ch_title = (ch.get('title') or ch.get('link_or_username') or 'قناة').strip()
-        buttons.append([
-            Button.inline(f"❌ حذف {t_icon} {ch_title[:20]}", data=f"adm_fsub_del_{ch['id']}")
-        ])
+        ch_id_val = ch.get('id')
+        if ch_id_val is not None:
+            buttons.append([
+                Button.inline(f"❌ حذف {t_icon} {ch_title[:20]}", data=f"adm_fsub_del_{ch_id_val}")
+            ])
 
     buttons.append([Button.inline("🔄 إعادة فحص اشتراك المستخدمين", data="adm_fsub_reset")])
     buttons.append([Button.inline("🔙 رجوع للرئيسية", data="adm_main")])
@@ -501,10 +514,10 @@ def _check_single_channel_membership(token: str, ch: dict, user_id: int) -> bool
         # User not found / not in channel / left -> definite False
         if any(term in err_body for term in ['PARTICIPANT_ID_INVALID', 'user not found', 'USER_NOT_PARTICIPANT']):
             return False
-        print(f"getChatMember HTTP {e.code} for {identifier_clean}: {err_body[:100]}")
+        print(f"getChatMember HTTP {e.code} for {identifier_clean}: {security_service.mask_secret(err_body[:100])}")
         return False
     except Exception as e:
-        print(f"getChatMember error for {identifier_clean}: {e}")
+        print(f"getChatMember error for {identifier_clean}: {security_service.mask_secret(str(e))}")
         return False
 
 async def check_user_subscriptions(bot, user_id: int, force_live: bool = False):

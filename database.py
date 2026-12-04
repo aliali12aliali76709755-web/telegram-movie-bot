@@ -77,6 +77,16 @@ def init_db():
             media_col.create_index([('poster_url', 1)])
             media_col.create_index([('status', 1)])
             media_col.create_index([('is_cartoon', 1)])
+            media_col.create_index([('tmdb_id', 1)])
+            media_col.create_index([('status', 1), ('is_series', 1), ('is_transferred', -1), ('rating', -1), ('id', -1)])
+            media_col.create_index([('status', 1), ('is_series', 1), ('rating', -1), ('id', -1)])
+            media_col.create_index([('status', 1), ('is_series', 1), ('release_year', -1), ('id', -1)])
+            media_col.create_index([('status', 1), ('is_series', 1), ('id', -1)])
+            media_col.create_index([('status', 1), ('is_transferred', -1), ('rating', -1), ('id', -1)])
+            media_col.create_index([('status', 1), ('rating', -1), ('id', -1)])
+            media_col.create_index([('status', 1), ('release_year', -1), ('id', -1)])
+            media_col.create_index([('status', 1), ('id', -1)])
+            media_col.create_index([('status', 1), ('is_cartoon', 1), ('rating', -1), ('id', -1)])
             mdb['user_library'].create_index([('user_id', 1), ('media_id', 1), ('list_type', 1)], unique=True)
             mdb['watch_progress'].create_index([('user_id', 1), ('media_id', 1)], unique=True)
             mdb['watch_progress'].create_index([('user_id', 1), ('updated_at', -1)])
@@ -291,16 +301,21 @@ def init_db():
 _DISPLAY_EMOJI_RE = re.compile(
     r'[\u2600-\u27bf\u2300-\u23ff\U0001f1e0-\U0001faff\U00010000-\U0010ffff]+'
 )
+_DISPLAY_VIDEO_EXT_RE = re.compile(r'\.(?:mp4|mkv|avi|mov|wmv|flv|webm)\b', re.I)
 _DISPLAY_QUALITY_RE = re.compile(
-    r'\b(?:1080p|720p|480p|360p|240p|4k|2160p|bluray|blu-ray|web-dl|webdl|webrip|hdrip|brrip|dvdrip|x264|x265|hevc|aac)\b',
+    r'\b(?:1080p|720p|480p|360p|240p|4k|2160p|bluray|blu-ray|web-dl|webdl|webrip|hdrip|brrip|dvdrip|x264|x265|hevc|aac|h264|h265)\b',
     re.I,
 )
 _DISPLAY_SPAM_TAG_RE = re.compile(
-    r'\[[^\]]*(?:@|UCVERSE|DAMIEN|Fasel|EgyBest|MyCima|WeCima|ArabSeed|Cima4U|\*+)[^\]]*\]|\[\s*\]',
+    r'\[[^\]]*(?:@|UCVERSE|DAMIEN|Fasel|EgyBest|MyCima|WeCima|ArabSeed|Cima4U|AKWAM|\*+)[^\]]*\]'
+    r'|\([^\)]*(?:Fasel|EgyBest|MyCima|WeCima|ArabSeed|Cima4U|AKWAM)[^\)]*\)'
+    r'|\[\s*\]'
+    r'|\b(?:FaselHD|EgyBest|MyCima|WeCima|ArabSeed|Cima4U|AKWAM|Akwam|UCVERSE|DAMIEN)\b(?:\.\w+)?'
+    r'|(?:فاصل\s*إعلاني|فاصل\s*اتش\s*دي|ايجي\s*بست|ماي\s*سيما|وي\s*سيما|عرب\s*سيد|سيما\s*فور\s*يو|شاهد\s*فور\s*يو|أكوام|اكوام)',
     re.I,
 )
 _DESC_SPAM_RE = re.compile(
-    r'(?:https?://\S+|\bt\.me/\S+|\bwww\.[a-z0-9.-]+\.[a-z]{2,}\S*|@\w+|(?:FaselHD|فاصل\s*إعلاني|فاصل\s*اتش\s*دي|ايجي\s*بست|ماي\s*سيما|وي\s*سيما|لمشاهدة\s+أحدث\s+الأفلام|لمشاهدة\s+احدث\s+الافلام)[^.\n]*)',
+    r'(?:https?://\S+|\bt\.me/\S+|\bwww\.[a-z0-9.-]+\.[a-z]{2,}\S*|@\w+|(?:FaselHD|EgyBest|MyCima|WeCima|ArabSeed|Cima4U|AKWAM|فاصل\s*إعلاني|فاصل\s*اتش\s*دي|ايجي\s*بست|ماي\s*سيما|وي\s*سيما|أكوام|اكوام|لمشاهدة\s+أحدث\s+الأفلام|لمشاهدة\s+احدث\s+الافلام)[^.\n]*)',
     re.I,
 )
 
@@ -309,19 +324,23 @@ def clean_display_title(raw_title: str) -> str:
     if not raw_title:
         return ""
     text = str(raw_title).strip()
+    text = re.sub(r'[\u200e\u200f\u202a-\u202e\ufeff]+', ' ', text)
     text = _DISPLAY_EMOJI_RE.sub(' ', text)
     text = re.sub(r'\*{2,}', lambda m: m.group(0) if len(m.group(0)) == 3 and re.search(r'[A-Za-z]\*{3}[A-Za-z]', text) else ' ', text)
     text = text.replace('__', ' ').replace('`', ' ')
+    text = _DISPLAY_VIDEO_EXT_RE.sub(' ', text)
     text = _DISPLAY_SPAM_TAG_RE.sub(' ', text)
     text = re.sub(r'[\[\(]\s*$', ' ', text)
     text = re.sub(r'@\w+', ' ', text)
     text = re.sub(r'https?://\S+', ' ', text)
+    text = re.sub(r't\.me/\S+', ' ', text, flags=re.I)
     text = re.sub(r'^\s*\d{1,3}\.\s+(?=[A-Za-z\u0600-\u06FF])', '', text)
+    text = re.sub(r'(?<=[A-Za-z0-9])\.(?=(?:19\d\d|20[0-3]\d)\b)', ' ', text)
     if '.' in text and text.count('.') >= 2:
         text = re.sub(r'(?<=[A-Za-z0-9])\.(?=[A-Za-z0-9])', ' ', text)
     text = text.replace('_', ' ')
     text = _DISPLAY_QUALITY_RE.sub(' ', text)
-    text = re.sub(r'\s*(?:مترجم(?:ة)?|مدبلج(?:ة)?|كامل(?:ة)?|#?جودة|اون\s*لاين|اونلاين|حصريا|حصري)\b', ' ', text, flags=re.I)
+    text = re.sub(r'\s*(?:مترجم(?:ة)?|مدبلج(?:ة)?|كامل(?:ة)?|#?الجودة|#?جودة|اون\s*لاين|اونلاين|حصريا|حصري)\b', ' ', text, flags=re.I)
     for _ in range(3):
         stripped = re.sub(
             r'^(?:فيلم|فلم|مسلسل|سلسلة|انمي|أنمي|كرتون|مشاهدة|تحميل)\s*(?:كوري|تركي|أجنبي|اجنبي|عربي|هندي|كرتون|أنمي|انمي)?\s*[:\-–—]?\s*',
@@ -342,7 +361,7 @@ def clean_series_name(raw_series: str) -> str:
     if not text:
         return ""
     text = re.sub(
-        r'(?:\||\-|:)?\s*(?:الموسم|Season|S)\s*(?:الاول|الأول|الثاني|الثالث|الرابع|الخامس|السادس|\d+).*$',
+        r'(?:\||\-|:)?\s*(?:الموسم|Season|S)\s*(?:الاول|الأول|الثاني|الثانى|الثالث|الرابع|الخامس|السادس|\d+).*$',
         '',
         text,
         flags=re.I,
@@ -360,7 +379,10 @@ def clean_series_name(raw_series: str) -> str:
 def clean_description_display(desc: str) -> str:
     if not desc:
         return ""
-    text = _DESC_SPAM_RE.sub(' ', str(desc))
+    text = re.sub(r'[\u200e\u200f\u202a-\u202e\ufeff]+', ' ', str(desc))
+    text = _DISPLAY_EMOJI_RE.sub(' ', text)
+    text = text.replace('**', ' ').replace('__', ' ').replace('`', ' ')
+    text = _DESC_SPAM_RE.sub(' ', text)
     text = re.sub(r'[ \t]+', ' ', text)
     text = re.sub(r'\n{3,}', '\n\n', text).strip(' -|:\n\r\t')
     return text if len(text) >= 15 else ""
@@ -498,7 +520,8 @@ def add_media_item(parsed_data, raw_caption, source_chat_id, source_msg_id,
                 'duration': duration,
                 'quality': parsed_data['quality'],
                 'media_type': media_type,
-                'is_transferred': is_transferred
+                'is_transferred': is_transferred,
+                'status': 'published'
             }
             mdb['media_items'].replace_one(
                 {'source_chat_id': source_chat_id, 'source_msg_id': source_msg_id},
@@ -835,11 +858,18 @@ def refresh_catalog_cache(force: bool = False):
             # Load published series summary
             pipeline = [
                 {'$match': {'is_series': 1, '$or': [{'status': {'$exists': False}}, {'status': None}, {'status': 'published'}]}},
+                {'$sort': {'poster_url': -1, 'rating': -1, 'id': 1}},
                 {'$group': {
                     '_id': '$series_title',
                     'seasons_count': {'$addToSet': '$season_num'},
                     'episodes_count': {'$sum': 1},
-                    'first_id': {'$min': '$id'}
+                    'first_id': {'$min': '$id'},
+                    'rating': {'$max': '$rating'},
+                    'release_year': {'$max': '$release_year'},
+                    'genres': {'$first': '$genres'},
+                    'arabic_title': {'$first': '$arabic_title'},
+                    'poster_url': {'$first': '$poster_url'},
+                    'is_cartoon': {'$max': '$is_cartoon'},
                 }}
             ]
             for doc in col.aggregate(pipeline):
@@ -850,7 +880,13 @@ def refresh_catalog_cache(force: bool = False):
                         'series_title': st,
                         'seasons_count': len(doc.get('seasons_count', [])),
                         'episodes_count': doc.get('episodes_count', 0),
-                        'first_id': doc.get('first_id', 0)
+                        'first_id': doc.get('first_id', 0),
+                        'rating': doc.get('rating') or 0,
+                        'release_year': doc.get('release_year') or 0,
+                        'genres': doc.get('genres') or '',
+                        'arabic_title': doc.get('arabic_title') or '',
+                        'has_poster': 1 if doc.get('poster_url') else 0,
+                        'is_cartoon': doc.get('is_cartoon') or 0,
                     })
 
             # Load transferred published movies
@@ -864,7 +900,12 @@ def refresh_catalog_cache(force: bool = False):
             conn = get_connection()
             c = conn.cursor()
             c.execute('''
-                SELECT is_series, series_title, COUNT(DISTINCT season_num) as seasons_count, COUNT(*) as episodes_count, MIN(id) as first_id
+                SELECT is_series, series_title, COUNT(DISTINCT season_num) as seasons_count,
+                       COUNT(*) as episodes_count, MIN(id) as first_id,
+                       MAX(rating) as rating, MAX(release_year) as release_year,
+                       MAX(genres) as genres, MAX(arabic_title) as arabic_title,
+                       MAX(CASE WHEN poster_url IS NOT NULL AND poster_url != '' THEN 1 ELSE 0 END) as has_poster,
+                       MAX(is_cartoon) as is_cartoon
                 FROM media_items
                 WHERE is_series = 1 AND (status IS NULL OR status = 'published')
                 GROUP BY series_title
@@ -1070,6 +1111,17 @@ def invalidate_stats_cache():
     with _STATS_LOCK:
         _STATS_CACHE["data"] = None
         _STATS_CACHE["ts"] = 0.0
+        _GENRES_CACHE["data"] = None
+        _GENRES_CACHE["ts"] = 0.0
+        _YEARS_CACHE["data"] = None
+        _YEARS_CACHE["ts"] = 0.0
+        _FEATURED_CACHE["data"] = None
+        _FEATURED_CACHE["ts"] = 0.0
+
+
+_GENRES_CACHE = {"data": None, "ts": 0.0}
+_YEARS_CACHE = {"data": None, "ts": 0.0}
+_FEATURED_CACHE = {"data": None, "ts": 0.0}
 
 
 def get_stats(force_refresh: bool = False):
@@ -1162,6 +1214,7 @@ def update_media_metadata(item_id: int, meta: dict, series_title: str = None):
     rating_val = meta.get('rating')
     vote_count_val = meta.get('vote_count')
     tmdb_id_val = meta.get('tmdb_id')
+    is_cartoon_val = meta.get('is_cartoon')
     now_str = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
 
     # 1. Update MongoDB Atlas
@@ -1184,6 +1237,7 @@ def update_media_metadata(item_id: int, meta: dict, series_title: str = None):
                 'director': director_val,
                 'language': language_val,
                 'age_rating': age_rating_val,
+                'is_cartoon': int(is_cartoon_val) if is_cartoon_val is not None else None,
             }
             for k, v in scalar_map.items():
                 if v is not None:
@@ -1460,7 +1514,7 @@ def get_miniapp_movies(page: int = 1, limit: int = 24, query: str = None,
             col = mdb['media_items']
             and_clauses = []
             if not include_unpublished:
-                and_clauses.append({'$or': [{'status': {'$exists': False}}, {'status': None}, {'status': 'published'}]})
+                and_clauses.append({'status': 'published'})
 
             if content_type == 'cartoons':
                 and_clauses.append({'$or': [
@@ -1491,7 +1545,7 @@ def get_miniapp_movies(page: int = 1, limit: int = 24, query: str = None,
             if language and language.strip() and language.strip() != 'الكل':
                 and_clauses.append({'language': {'$regex': re.escape(language.strip()), '$options': 'i'}})
 
-            mongo_filter = {'$and': and_clauses} if and_clauses else {}
+            mongo_filter = {'$and': and_clauses} if len(and_clauses) > 1 else (and_clauses[0] if and_clauses else {})
             total = col.count_documents(mongo_filter)
 
             if sort == 'rating':
@@ -1503,7 +1557,7 @@ def get_miniapp_movies(page: int = 1, limit: int = 24, query: str = None,
             else:  # 'featured' - balances quality, transfer status and variety
                 sort_spec = [('is_transferred', -1), ('rating', -1), ('id', -1)]
 
-            docs = list(col.find(mongo_filter).sort(sort_spec).skip(offset).limit(limit))
+            docs = list(col.find(mongo_filter).sort(sort_spec).allow_disk_use(True).skip(offset).limit(limit))
             items = [format_movie_for_api(d) for d in docs]
             total_pages = max(1, (total + limit - 1) // limit) if total > 0 else 1
 
@@ -1614,14 +1668,33 @@ def get_miniapp_series(page: int = 1, limit: int = 24, query: str = None,
     if query and query.strip():
         q_norm = normalize_arabic(clean_text(query.strip()))
         q_low = query.strip().lower()
-        filtered = [s for s in series_list if q_norm in s.get('norm', '') or q_low in (s.get('series_title') or '').lower()]
+        filtered = [
+            s for s in series_list
+            if (q_norm and q_norm in s.get('norm', ''))
+            or q_low in (s.get('series_title') or '').lower()
+            or q_low in (s.get('arabic_title') or '').lower()
+        ]
     else:
         filtered = list(series_list)
 
+    if genre and genre.strip() and genre.strip() != 'الكل':
+        g_low = genre.strip().lower()
+        filtered = [s for s in filtered if g_low in (s.get('genres') or '').lower()]
+
+    if year:
+        yr_int = int(year)
+        filtered = [s for s in filtered if int(s.get('release_year') or 0) == yr_int]
+
     if sort == 'newest':
         filtered.sort(key=lambda x: x.get('first_id', 0), reverse=True)
+    elif sort == 'rating':
+        filtered.sort(key=lambda x: (x.get('rating') or 0, x.get('has_poster') or 0, x.get('first_id', 0)), reverse=True)
+    elif sort == 'year':
+        filtered.sort(key=lambda x: (x.get('release_year') or 0, x.get('rating') or 0, x.get('first_id', 0)), reverse=True)
+    else:  # 'featured' - prioritize enriched series with posters & higher rating
+        filtered.sort(key=lambda x: (x.get('has_poster') or 0, x.get('rating') or 0, x.get('episodes_count', 0), x.get('first_id', 0)), reverse=True)
 
-    # Batch-fetch representative metadata for current page (+ extra window if filtering by genre/year)
+    # Batch-fetch representative metadata for current page
     total = len(filtered)
     offset = max(0, (page - 1) * limit)
     page_items = filtered[offset:offset + limit]
@@ -1631,19 +1704,26 @@ def get_miniapp_series(page: int = 1, limit: int = 24, query: str = None,
     mdb = get_mongo_db()
     if mdb is not None and titles:
         try:
-            docs = list(mdb['media_items'].find(
-                {'is_series': 1, 'series_title': {'$in': titles}},
-                {'id': 1, 'series_title': 1, 'arabic_title': 1, 'poster_url': 1, 'backdrop_url': 1,
-                 'rating': 1, 'description': 1, 'full_synopsis': 1, 'english_description': 1,
-                 'director': 1, 'cast': 1, 'cast_json': 1, 'release_year': 1,
-                 'is_cartoon': 1, 'channel_id': 1, 'genres': 1, 'status': 1,
-                 'age_rating': 1, 'language': 1}
-            ).sort([('poster_url', -1), ('id', 1)]))
-            for d in docs:
-                st_key = d.get('series_title')
-                if st_key and st_key not in rep_docs:
-                    rep_docs[st_key] = d
-                elif st_key and not rep_docs[st_key].get('poster_url') and d.get('poster_url'):
+            agg_docs = list(mdb['media_items'].aggregate([
+                {'$match': {'is_series': 1, 'series_title': {'$in': titles}}},
+                {'$sort': {'tmdb_id': -1, 'poster_url': -1, 'id': 1}},
+                {'$group': {
+                    '_id': '$series_title',
+                    'doc': {'$first': {
+                        'id': '$id', 'series_title': '$series_title', 'arabic_title': '$arabic_title',
+                        'poster_url': '$poster_url', 'backdrop_url': '$backdrop_url',
+                        'rating': '$rating', 'description': '$description', 'full_synopsis': '$full_synopsis',
+                        'english_description': '$english_description', 'director': '$director',
+                        'cast': '$cast', 'cast_json': '$cast_json', 'release_year': '$release_year',
+                        'is_cartoon': '$is_cartoon', 'channel_id': '$channel_id', 'genres': '$genres',
+                        'status': '$status', 'age_rating': '$age_rating', 'language': '$language', 'tmdb_id': '$tmdb_id'
+                    }}
+                }}
+            ]))
+            for entry in agg_docs:
+                st_key = entry.get('_id')
+                d = entry.get('doc') or {}
+                if st_key and d:
                     rep_docs[st_key] = d
         except Exception:
             pass
@@ -1833,29 +1913,75 @@ def get_movie_by_id(item_id: int):
         pass
     return None
 
+def _dedup_featured_docs(docs: list, limit: int) -> list:
+    picked = []
+    seen_tmdb = set()
+    seen_titles = set()
+    for d in docs:
+        tid = d.get('tmdb_id')
+        if tid and tid in seen_tmdb:
+            continue
+        norm_t = normalize_arabic(clean_text(d.get('clean_title') or d.get('title') or ''))
+        if norm_t and norm_t in seen_titles:
+            continue
+        if tid:
+            seen_tmdb.add(tid)
+        if norm_t:
+            seen_titles.add(norm_t)
+        picked.append(d)
+        if len(picked) >= limit:
+            break
+    return picked
+
+
 def get_featured_movies(limit: int = 6) -> list:
     """
-    Fetches the highest rated movies with poster & backdrop for the top carousel.
+    Fetches the highest rated unique published movies with real TMDB poster & backdrop for the top carousel.
     """
+    now = time.time()
+    if _FEATURED_CACHE["data"] is not None and (now - _FEATURED_CACHE["ts"]) < 60.0 and len(_FEATURED_CACHE["data"]) >= limit:
+        return list(_FEATURED_CACHE["data"])[:limit]
+
     mdb = get_mongo_db()
     if mdb is not None:
         try:
             col = mdb['media_items']
+            fetch_n = max(limit * 6, 36)
             docs = list(col.find({
-                'is_series': 0, 
-                'poster_url': {'$nin': [None, '']}
-            }).sort([('backdrop_url', -1), ('rating', -1), ('id', -1)]).limit(limit))
-            
-            if len(docs) < limit:
-                needed = limit - len(docs)
-                existing_ids = [d.get('id') for d in docs]
+                'status': 'published',
+                'is_series': 0,
+                'vote_count': {'$gte': 200},
+                'backdrop_url': {'$nin': [None, '']},
+                'poster_url': {'$nin': [None, '']},
+                'description': {'$nin': [None, '']},
+            }).sort([('rating', -1), ('id', -1)]).limit(fetch_n))
+            docs = [d for d in docs if str(d.get('poster_url') or '').startswith('https://image.tmdb.org/')]
+            picked = _dedup_featured_docs(docs, limit)
+
+            if len(picked) < limit:
+                existing_ids = [d.get('id') for d in picked]
                 extra = list(col.find({
+                    'status': 'published',
                     'is_series': 0,
-                    'id': {'$nin': existing_ids}
-                }).sort([('id', -1)]).limit(needed))
-                docs.extend(extra)
-            
-            return [format_movie_for_api(d) for d in docs]
+                    'id': {'$nin': existing_ids},
+                    'poster_url': {'$nin': [None, '']},
+                }).sort([('rating', -1), ('id', -1)]).limit(fetch_n))
+                picked = _dedup_featured_docs(picked + extra, limit)
+
+            if len(picked) < limit:
+                existing_ids = [d.get('id') for d in picked]
+                extra2 = list(col.find({
+                    'status': 'published',
+                    'is_series': 0,
+                    'id': {'$nin': existing_ids},
+                }).sort([('id', -1)]).limit(limit - len(picked)))
+                picked.extend(extra2)
+
+            res = [format_movie_for_api(d) for d in picked[:limit]]
+            with _STATS_LOCK:
+                _FEATURED_CACHE["data"] = list(res)
+                _FEATURED_CACHE["ts"] = time.time()
+            return res
         except Exception as e:
             print(f"MongoDB get_featured_movies error: {e}")
 
@@ -1863,43 +1989,48 @@ def get_featured_movies(limit: int = 6) -> list:
     try:
         conn = get_connection()
         cursor = conn.cursor()
+        fetch_n = max(limit * 5, 30)
         cursor.execute("""
         SELECT id, title, clean_title, arabic_title, poster_url, backdrop_url, 
                description, release_year, rating, genres, quality, file_size, duration,
-               is_series, series_title, is_transferred, target_msg_id,
+               is_series, series_title, is_transferred, target_msg_id, tmdb_id,
                director, cast_json, english_description, channel_id, is_cartoon, status, age_rating, language
         FROM media_items 
-        WHERE is_series = 0 AND status = 'published'
+        WHERE is_series = 0 AND (status IS NULL OR status = 'published')
           AND poster_url IS NOT NULL AND poster_url != ''
-        ORDER BY rating DESC, id DESC
+          AND backdrop_url IS NOT NULL AND backdrop_url != ''
+        ORDER BY (CASE WHEN vote_count >= 200 THEN 1 ELSE 0 END) DESC, rating DESC, vote_count DESC, id DESC
         LIMIT ?
-        """, (limit,))
-        rows = [dict(r) for r in cursor.fetchall()]
-        conn.close()
+        """, (fetch_n,))
+        rows = _dedup_featured_docs([dict(r) for r in cursor.fetchall()], limit)
 
         if len(rows) < limit:
-            conn = get_connection()
-            cursor = conn.cursor()
+            existing_ids = {r['id'] for r in rows}
             cursor.execute("""
             SELECT id, title, clean_title, arabic_title, poster_url, backdrop_url, 
                    description, release_year, rating, genres, quality, file_size, duration,
-                   is_series, series_title, is_transferred, target_msg_id,
+                   is_series, series_title, is_transferred, target_msg_id, tmdb_id,
                    director, cast_json, english_description, channel_id, is_cartoon, status, age_rating, language
             FROM media_items 
             WHERE is_series = 0 AND (status IS NULL OR status = 'published')
-            ORDER BY id DESC LIMIT ?
-            """, (limit,))
-            rows = [dict(r) for r in cursor.fetchall()]
-            conn.close()
+            ORDER BY (CASE WHEN poster_url IS NOT NULL AND poster_url != '' THEN 1 ELSE 0 END) DESC, rating DESC, id DESC LIMIT ?
+            """, (fetch_n,))
+            cand_rows = [dict(r) for r in cursor.fetchall() if r['id'] not in existing_ids]
+            rows = _dedup_featured_docs(rows + cand_rows, limit)
+        conn.close()
 
-        return [format_movie_for_api(r) for r in rows]
+        return [format_movie_for_api(r) for r in rows[:limit]]
     except Exception:
         return []
 
 def get_genres_summary() -> list:
     """
-    Returns prominent movie genres with counts.
+    Returns prominent movie genres with counts (cached 60s, single $facet query on MongoDB).
     """
+    now = time.time()
+    if _GENRES_CACHE["data"] is not None and (now - _GENRES_CACHE["ts"]) < 60.0:
+        return list(_GENRES_CACHE["data"])
+
     standard_genres = [
         "أكشن", "مغامرة", "دراما", "كوميديا", "خيال علمي",
         "رعب", "إثارة", "جريمة", "رسوم متحركة", "فانتازيا",
@@ -1911,12 +2042,29 @@ def get_genres_summary() -> list:
     if mdb is not None:
         try:
             col = mdb['media_items']
-            for g in standard_genres:
-                count = col.count_documents({'is_series': 0, 'genres': {'$regex': g}})
-                if count > 0:
-                    results.append({"genre": g, "count": count})
-            results.sort(key=lambda x: x['count'], reverse=True)
-            return results
+            facets = {
+                f"g_{idx}": [
+                    {'$match': {'genres': {'$regex': g}}},
+                    {'$count': 'cnt'},
+                ]
+                for idx, g in enumerate(standard_genres)
+            }
+            agg_res = list(col.aggregate([
+                {'$match': {'is_series': 0, 'genres': {'$nin': [None, '']}}},
+                {'$facet': facets},
+            ], maxTimeMS=4000))
+            if agg_res:
+                doc = agg_res[0]
+                for idx, g in enumerate(standard_genres):
+                    arr = doc.get(f"g_{idx}") or []
+                    cnt = int(arr[0]['cnt']) if arr else 0
+                    if cnt > 0:
+                        results.append({"genre": g, "count": cnt})
+                results.sort(key=lambda x: x['count'], reverse=True)
+                with _STATS_LOCK:
+                    _GENRES_CACHE["data"] = list(results)
+                    _GENRES_CACHE["ts"] = time.time()
+                return results
         except Exception as e:
             print(f"MongoDB get_genres_summary error: {e}")
 
@@ -1930,9 +2078,16 @@ def get_genres_summary() -> list:
                 results.append({"genre": g, "count": count})
         conn.close()
         results.sort(key=lambda x: x['count'], reverse=True)
+        with _STATS_LOCK:
+            _GENRES_CACHE["data"] = list(results)
+            _GENRES_CACHE["ts"] = time.time()
         return results
     except Exception:
         return [{"genre": g, "count": 0} for g in standard_genres[:6]]
+
+
+def get_available_genres() -> list:
+    return get_genres_summary()
 
 def get_similar_media(item_id: int, limit: int = 8) -> list:
     """Returns similar published media items matching primary genres and type."""
@@ -1990,11 +2145,19 @@ def get_similar_media(item_id: int, limit: int = 8) -> list:
         return []
 
 def get_available_years(limit: int = 25) -> list:
+    now = time.time()
+    if _YEARS_CACHE["data"] is not None and (now - _YEARS_CACHE["ts"]) < 60.0:
+        return list(_YEARS_CACHE["data"])[:limit]
+
     mdb = get_mongo_db()
     if mdb is not None:
         try:
             yrs = mdb['media_items'].distinct('release_year', {'release_year': {'$gt': 1950}})
-            return sorted([int(y) for y in yrs if y], reverse=True)[:limit]
+            res = sorted([int(y) for y in yrs if y], reverse=True)
+            with _STATS_LOCK:
+                _YEARS_CACHE["data"] = list(res)
+                _YEARS_CACHE["ts"] = time.time()
+            return res[:limit]
         except Exception:
             pass
     try:
@@ -2003,6 +2166,9 @@ def get_available_years(limit: int = 25) -> list:
         c.execute("SELECT DISTINCT release_year FROM media_items WHERE release_year IS NOT NULL AND release_year > 1950 ORDER BY release_year DESC LIMIT ?", (limit,))
         yrs = [int(r[0]) for r in c.fetchall() if r[0]]
         conn.close()
+        with _STATS_LOCK:
+            _YEARS_CACHE["data"] = list(yrs)
+            _YEARS_CACHE["ts"] = time.time()
         return yrs
     except Exception:
         return []

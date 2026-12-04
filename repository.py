@@ -1,4 +1,5 @@
 import json
+import re
 import time
 from datetime import datetime
 import database
@@ -374,21 +375,23 @@ def get_user_library(user_id: int, list_type: str = "favorite", page: int = 1, l
                 int(d["media_id"])
                 for d in col.find({"user_id": uid, "list_type": list_type}).sort("created_at", -1).skip(offset).limit(limit)
             ]
+            hydrated = _hydrate_media_items(ordered_ids)
+            items = [hydrated[mid] for mid in ordered_ids if mid in hydrated]
+            return {"items": items, "total": total, "page": page, "limit": limit}
         except Exception:
             ordered_ids = []
 
-    if not ordered_ids and total == 0:
-        conn = database.get_connection()
-        total = conn.execute(
-            "SELECT COUNT(*) FROM user_library WHERE user_id = ? AND list_type = ?",
-            (uid, list_type),
-        ).fetchone()[0]
-        rows = conn.execute(
-            "SELECT media_id FROM user_library WHERE user_id = ? AND list_type = ? ORDER BY created_at DESC LIMIT ? OFFSET ?",
-            (uid, list_type, limit, offset),
-        ).fetchall()
-        conn.close()
-        ordered_ids = [int(r["media_id"]) for r in rows]
+    conn = database.get_connection()
+    total = conn.execute(
+        "SELECT COUNT(*) FROM user_library WHERE user_id = ? AND list_type = ?",
+        (uid, list_type),
+    ).fetchone()[0]
+    rows = conn.execute(
+        "SELECT media_id FROM user_library WHERE user_id = ? AND list_type = ? ORDER BY created_at DESC LIMIT ? OFFSET ?",
+        (uid, list_type, limit, offset),
+    ).fetchall()
+    conn.close()
+    ordered_ids = [int(r["media_id"]) for r in rows]
 
     hydrated = _hydrate_media_items(ordered_ids)
     items = [hydrated[mid] for mid in ordered_ids if mid in hydrated]
@@ -518,6 +521,7 @@ def get_continue_watching(user_id: int, limit: int = 16) -> list:
     uid = int(user_id)
     progress_rows = []
     mdb = database.get_mongo_db()
+    mongo_ok = False
     if mdb is not None:
         try:
             progress_rows = list(
@@ -526,9 +530,10 @@ def get_continue_watching(user_id: int, limit: int = 16) -> list:
                 .sort("updated_at", -1)
                 .limit(limit)
             )
+            mongo_ok = True
         except Exception:
             progress_rows = []
-    if not progress_rows:
+    if not mongo_ok:
         conn = database.get_connection()
         progress_rows = [
             dict(r)
@@ -615,15 +620,17 @@ def get_watch_history(user_id: int, page: int = 1, limit: int = 24) -> dict:
     total = 0
 
     mdb = database.get_mongo_db()
+    mongo_ok = False
     if mdb is not None:
         try:
             col = mdb["watch_history"]
             total = col.count_documents({"user_id": uid})
             hist_rows = list(col.find({"user_id": uid}, {"_id": 0}).sort("watched_at", -1).skip(offset).limit(limit))
+            mongo_ok = True
         except Exception:
             hist_rows = []
 
-    if not hist_rows and total == 0:
+    if not mongo_ok:
         conn = database.get_connection()
         total = conn.execute("SELECT COUNT(*) FROM watch_history WHERE user_id = ?", (uid,)).fetchone()[0]
         hist_rows = [
@@ -721,8 +728,7 @@ def get_user_notifications(user_id: int, limit: int = 20) -> list:
                 .sort("created_at", -1)
                 .limit(limit)
             )
-            if docs:
-                return docs
+            return docs
         except Exception:
             pass
     conn = database.get_connection()
@@ -953,11 +959,23 @@ def admin_delete_media(item_id: int, force: bool = False) -> tuple[bool, str]:
 
     # Guard against deleting media referenced by watch_progress/watch_history unless forced
     has_watch_refs = False
+    mdb = database.get_mongo_db()
+    if mdb is not None:
+        try:
+            if (
+                mdb["watch_progress"].count_documents({"media_id": mid}, limit=1) > 0
+                or mdb["watch_history"].count_documents({"media_id": mid}, limit=1) > 0
+            ):
+                has_watch_refs = True
+        except Exception:
+            pass
+
     conn = database.get_connection()
-    p_cnt = conn.execute("SELECT COUNT(*) FROM watch_progress WHERE media_id = ?", (mid,)).fetchone()[0]
-    h_cnt = conn.execute("SELECT COUNT(*) FROM watch_history WHERE media_id = ?", (mid,)).fetchone()[0]
-    if p_cnt > 0 or h_cnt > 0:
-        has_watch_refs = True
+    if not has_watch_refs:
+        p_cnt = conn.execute("SELECT COUNT(*) FROM watch_progress WHERE media_id = ?", (mid,)).fetchone()[0]
+        h_cnt = conn.execute("SELECT COUNT(*) FROM watch_history WHERE media_id = ?", (mid,)).fetchone()[0]
+        if p_cnt > 0 or h_cnt > 0:
+            has_watch_refs = True
 
     if has_watch_refs and not force:
         conn.close()
@@ -971,7 +989,6 @@ def admin_delete_media(item_id: int, force: bool = False) -> tuple[bool, str]:
         conn.execute("DELETE FROM media_items WHERE id = ?", (mid,))
     conn.close()
 
-    mdb = database.get_mongo_db()
     if mdb is not None:
         try:
             if force:
@@ -998,16 +1015,18 @@ def admin_list_users(page: int = 1, limit: int = 25, query: str = None) -> dict:
                 if q.isdigit():
                     filt = {"user_id": int(q)}
                 else:
+                    escaped_q = re.escape(q)
                     filt = {"$or": [
-                        {"username": {"$regex": q, "$options": "i"}},
-                        {"first_name": {"$regex": q, "$options": "i"}},
+                        {"username": {"$regex": escaped_q, "$options": "i"}},
+                        {"first_name": {"$regex": escaped_q, "$options": "i"}},
                     ]}
             col = mdb["bot_users"]
             total = col.count_documents(filt)
             docs = list(col.find(filt, {"_id": 0}).sort("last_seen", -1).skip(offset).limit(limit))
             roles_map = {r["user_id"]: r["role"] for r in list_admin_roles()}
             for d in docs:
-                d["role"] = roles_map.get(d["user_id"], get_user_role(d["user_id"]))
+                uid = d.get("user_id")
+                d["role"] = roles_map.get(uid) or ("owner" if uid in admin_service.ADMIN_IDS else "user")
             return {"items": docs, "total": total, "page": page, "limit": limit}
         except Exception:
             pass
@@ -1034,12 +1053,44 @@ def admin_list_users(page: int = 1, limit: int = 25, query: str = None) -> dict:
     conn.close()
     roles_map = {r["user_id"]: r["role"] for r in list_admin_roles()}
     for r in rows:
-        r["role"] = roles_map.get(r["user_id"], get_user_role(r["user_id"]))
+        uid = r.get("user_id")
+        r["role"] = roles_map.get(uid) or ("owner" if uid in admin_service.ADMIN_IDS else "user")
     return {"items": rows, "total": total, "page": page, "limit": limit}
 
 
 def admin_get_integrity_report() -> dict:
-    """Computes real data integrity counts from active DB without altering data."""
+    """Computes real data integrity counts from active DB (MongoDB primary, SQLite fallback)."""
+    mdb = database.get_mongo_db()
+    if mdb is not None:
+        try:
+            col = mdb["media_items"]
+            total = col.count_documents({}, maxTimeMS=4000)
+            missing_poster = col.count_documents(
+                {"$or": [{"poster_url": {"$exists": False}}, {"poster_url": None}, {"poster_url": ""}]},
+                maxTimeMS=4000,
+            )
+            missing_desc = col.count_documents(
+                {"$or": [{"description": {"$exists": False}}, {"description": None}, {"description": ""}]},
+                maxTimeMS=4000,
+            )
+            missing_target = col.count_documents(
+                {"$or": [{"target_msg_id": {"$exists": False}}, {"target_msg_id": None}, {"target_msg_id": {"$lte": 0}}]},
+                maxTimeMS=4000,
+            )
+            drafts = col.count_documents({"status": "draft"}, maxTimeMS=4000)
+            archived = col.count_documents({"status": "archived"}, maxTimeMS=4000)
+            return {
+                "total_items": total,
+                "missing_poster": missing_poster,
+                "missing_description": missing_desc,
+                "missing_target_msg_id": missing_target,
+                "drafts_count": drafts,
+                "archived_count": archived,
+                "users_overview": admin_service.get_users_overview(),
+            }
+        except Exception:
+            pass
+
     conn = database.get_connection()
     total = conn.execute("SELECT COUNT(*) FROM media_items").fetchone()[0]
     missing_poster = conn.execute("SELECT COUNT(*) FROM media_items WHERE poster_url IS NULL OR poster_url = ''").fetchone()[0]

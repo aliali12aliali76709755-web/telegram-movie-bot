@@ -5,6 +5,7 @@ import os
 import re
 import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -65,14 +66,18 @@ _EMOJI_RE = re.compile(
 )
 
 _SPAM_TAG_PATTERNS = [
-    r'\[[^\]]*(?:@|UCVERSE|DAMIEN|Fasel|EgyBest|MyCima|WeCima|ArabSeed|Cima4U|\*+)[^\]]*\]',
-    r'\([^\)]*(?:Fasel|EgyBest|MyCima|WeCima|ArabSeed|Cima4U)[^\)]*\)',
+    r'\[[^\]]*(?:@|UCVERSE|DAMIEN|Fasel|EgyBest|MyCima|WeCima|ArabSeed|Cima4U|AKWAM|\*+)[^\]]*\]',
+    r'\([^\)]*(?:Fasel|EgyBest|MyCima|WeCima|ArabSeed|Cima4U|AKWAM)[^\)]*\)',
     r'\[(?:1080p|720p|480p|360p|4k|2160p|webrip|web-dl|bluray|hdrip|brrip|dvdrip|hd|fhd)[^\]]*\]',
     r'\[\s*\]',
     r'@\w+',
     r'https?://\S+',
     r't\.me/\S+',
+    r'\b(?:FaselHD|EgyBest|MyCima|WeCima|ArabSeed|Cima4U|AKWAM|Akwam|UCVERSE|DAMIEN)\b(?:\.\w+)?',
+    r'(?:فاصل\s*إعلاني|فاصل\s*اتش\s*دي|ايجي\s*بست|ماي\s*سيما|وي\s*سيما|عرب\s*سيد|سيما\s*فور\s*يو|شاهد\s*فور\s*يو|أكوام|اكوام)',
 ]
+
+_VIDEO_EXT_RE = re.compile(r'\.(?:mp4|mkv|avi|mov|wmv|flv|webm)\b', re.I)
 
 _QUALITY_NOISE_RE = re.compile(
     r'\b(?:1080p|720p|480p|360p|240p|4k|2160p|hd|fhd|uhd|bluray|blu-ray|web-dl|webdl|webrip|hdrip|brrip|dvdrip|x264|x265|hevc|aac|h264|h265)\b',
@@ -80,7 +85,7 @@ _QUALITY_NOISE_RE = re.compile(
 )
 
 _AR_NOISE_WORDS_RE = re.compile(
-    r'(?:^|\s)(?:مترجم(?:ة)?|مدبلج(?:ة)?|كامل(?:ة)?|اون\s*لاين|اونلاين|حصريا|حصري|نسخة\s+اصلية|جودة\s+عالية|#?جودة|فلر|مصري|بالعربي)(?=\s|$)',
+    r'(?:^|\s)(?:مترجم(?:ة)?|مدبلج(?:ة)?|كامل(?:ة)?|اون\s*لاين|اونلاين|حصريا|حصري|نسخة\s+اصلية|جودة\s+عالية|#?الجودة|#?جودة|فلر|مصري|بالعربي)(?=\s|$)',
     re.I,
 )
 
@@ -96,7 +101,7 @@ _SPAM_DESC_PATTERNS = [
     re.compile(r'\b[a-z0-9.-]+\.(?:com|net|org|io|tv|me|cc)\b', re.I),
     re.compile(r'@\w+'),
     re.compile(
-        r'(?:FaselHD|فاصل\s*إعلاني|فاصل\s*اتش\s*دي|ايجي\s*بست|ماي\s*سيما|وي\s*سيما|سيما\s*فور\s*يو|عرب\s*سيد|شاهد\s*فور\s*يو)',
+        r'(?:FaselHD|EgyBest|MyCima|WeCima|ArabSeed|Cima4U|AKWAM|فاصل\s*إعلاني|فاصل\s*اتش\s*دي|ايجي\s*بست|ماي\s*سيما|وي\s*سيما|سيما\s*فور\s*يو|عرب\s*سيد|شاهد\s*فور\s*يو|أكوام|اكوام)',
         re.I,
     ),
     re.compile(
@@ -229,6 +234,7 @@ def clean_display_title(raw_title: str) -> str:
     if not raw_title:
         return ""
     text = str(raw_title).strip()
+    text = re.sub(r'[\u200e\u200f\u202a-\u202e\ufeff]+', ' ', text)
     text = _EMOJI_RE.sub(' ', text)
     text = re.sub(r'\*{2,}', lambda m: m.group(0) if len(m.group(0)) == 3 and re.search(r'[A-Za-z]\*{3}[A-Za-z]', text) else ' ', text)
     text = text.replace('__', ' ').replace('`', ' ')
@@ -237,7 +243,9 @@ def clean_display_title(raw_title: str) -> str:
     # Strip trailing unclosed bracket/paren fragments such as "[WEBRip] ["
     text = re.sub(r'[\[\(]\s*$', ' ', text)
     text = re.sub(r'^\s*\d{1,3}\.\s+(?=[A-Za-z\u0600-\u06FF])', '', text)
-    # Convert dot/underscore release formatting into spaces (preserve abbreviations like S.W.A.T or Mr.)
+    # Convert dot/underscore release formatting into spaces before stripping video extension (preserve S.W.A.T or Mr.)
+    text = _VIDEO_EXT_RE.sub(' ', text)
+    text = re.sub(r'(?<=[A-Za-z0-9])\.(?=(?:19\d\d|20[0-3]\d)\b)', ' ', text)
     if '.' in text and text.count('.') >= 2:
         text = re.sub(r'(?<=[A-Za-z0-9])\.(?=[A-Za-z0-9])', ' ', text)
     text = text.replace('_', ' ')
@@ -252,8 +260,12 @@ def clean_display_title(raw_title: str) -> str:
     text = re.sub(r'\s*\|\|\s*', ' ', text)
     text = re.sub(r'["“”]+', ' ', text)
     text = re.sub(r'\s+', ' ', text).strip(' -|:.,')
-    # Reject purely numeric/year artifacts (e.g. "فيلم كامل مترجم 2015" -> "2015")
-    if re.fullmatch(r'(?:19\d\d|20\d\d)', text):
+    # Reject purely numeric/year artifacts (e.g. "فيلم كامل مترجم 2015" -> "2015"), while keeping real year-titled films
+    if (
+        re.fullmatch(r'(?:19\d\d|20\d\d)', text)
+        and text not in {'1917', '1984', '2012', '2001', '1900', '1408'}
+        and not re.fullmatch(r'(?:19\d\d|20\d\d)', str(raw_title).strip())
+    ):
         return ""
     return text
 
@@ -265,20 +277,30 @@ def clean_movie_search_title(raw_title: str) -> str:
     text = clean_display_title(raw_title)
     if not text:
         return ""
-    text = re.sub(r'\(\s*(?:19\d\d|20\d\d)\s*\)', ' ', text)
-    text = re.sub(r'\b(?:19\d\d|20\d\d)\b', ' ', text)
+    text = re.sub(r'\(\s*(?:19\d\d|20[0-3]\d)\s*\)', ' ', text)
+    text = re.sub(r'\[.*?\]', ' ', text)
+    text = re.sub(r'\(.*?\)', ' ', text)
+    # Strip release year only when non-year title text remains (preserves "1917", "2012", "1984")
+    without_years = re.sub(r'\b(?:19\d\d|20[0-3]\d)\b', ' ', text)
+    without_years_clean = re.sub(r'[\|\-:\s]+', ' ', without_years).strip()
+    if re.search(r'[A-Za-z\u0600-\u06FF]', without_years_clean):
+        text = without_years
+    else:
+        # Keep first numeric title if there's a trailing release year (e.g. "1917 2019" -> "1917")
+        yrs = re.findall(r'\b(?:19\d\d|20[0-3]\d)\b', text)
+        if len(yrs) >= 2:
+            text = yrs[0]
     text = re.sub(
-        r'\b(?:الجزء|الموسم)\s+(?:الاول|الأول|الثاني|الثالث|الرابع|الخامس|السادس|السابع|الثامن|التاسع|العاشر|\d+)\b',
+        r'(?:الجزء|الموسم)\s+(?:الاول|الأول|الثاني|الثانى|الثالث|الرابع|الخامس|السادس|السابع|الثامن|التاسع|العاشر|\d+)',
         ' ',
         text,
         flags=re.I,
     )
     text = re.sub(r'\b(?:Part|Season|Vol|Chapter)\s+[0-9ivx]+\b', ' ', text, flags=re.I)
-    text = re.sub(r'\[.*?\]', ' ', text)
-    text = re.sub(r'\(.*?\)', ' ', text)
+    text = re.sub(r'\bS\d{1,2}\s*E\d{1,2}\b', ' ', text, flags=re.I)
     text = re.sub(r'[\|\-:]+', ' ', text)
     text = re.sub(r'\s+', ' ', text).strip()
-    if re.fullmatch(r'\d+', text):
+    if re.fullmatch(r'\d+', text) and text not in {'1917', '1984', '2012', '2001', '1900', '1408'}:
         return ""
     return text
 
@@ -288,6 +310,9 @@ def clean_description_text(desc: str) -> str:
     if not desc:
         return ""
     text = str(desc).strip()
+    text = re.sub(r'[\u200e\u200f\u202a-\u202e\ufeff]+', ' ', text)
+    text = _EMOJI_RE.sub(' ', text)
+    text = text.replace('**', ' ').replace('__', ' ').replace('`', ' ')
     for pat in _SPAM_DESC_PATTERNS:
         text = pat.sub(' ', text)
     text = re.sub(r'[ \t]+', ' ', text)
@@ -395,7 +420,7 @@ def generate_candidate_queries(raw_title: str) -> list:
         if (
             c_clean
             and len(c_clean) >= 2
-            and not re.fullmatch(r'\d+', c_clean)
+            and (not re.fullmatch(r'\d+', c_clean) or c_clean in {'1917', '1984', '2012', '2001', '1900', '1408', '300', '21'})
             and c_clean.lower() not in seen
         ):
             seen.add(c_clean.lower())
@@ -404,10 +429,23 @@ def generate_candidate_queries(raw_title: str) -> list:
     return result
 
 
-def _tmdb_get_json(url: str, timeout: int = 6):
+def _tmdb_get_json(url: str, timeout: int = 8):
     req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode('utf-8'))
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return json.loads(resp.read().decode('utf-8'))
+        except urllib.error.HTTPError as e:
+            if e.code == 429 and attempt < 2:
+                retry_after = float(e.headers.get('Retry-After', 1.2) or 1.2)
+                time.sleep(min(3.0, max(0.5, retry_after)))
+                continue
+            raise
+        except Exception:
+            if attempt == 0:
+                time.sleep(0.4)
+                continue
+            raise
 
 
 def query_tmdb_api(query_str: str, year: int = None, language: str = 'ar', is_series: bool = False):
@@ -433,7 +471,9 @@ def _norm_compare_text(s: str) -> str:
     if not s:
         return ""
     s = re.sub(r'[أإآ]', 'ا', s).replace('ة', 'ه').replace('ى', 'ي')
-    s = re.sub(r'\b(?:19\d\d|20[0-3]\d)\b', ' ', s)
+    s_no_yr = re.sub(r'\b(?:19\d\d|20[0-3]\d)\b', ' ', s)
+    if re.search(r'[A-Za-z\u0600-\u06FF]', s_no_yr):
+        s = s_no_yr
     s = re.sub(r'[^\w\s\u0600-\u06FF]', ' ', s.lower())
     return re.sub(r'\s+', ' ', s).strip()
 
@@ -543,7 +583,7 @@ def _score_tmdb_candidate(
     votes = int(cand.get('vote_count') or 0)
     if votes >= 50:
         score += min(8.0, votes / 500.0)
-    elif votes == 0 and sim < 0.85:
+    elif votes <= 2 and sim < 0.92:
         score -= 10.0
 
     return score if score >= 52.0 else -1.0
@@ -660,11 +700,10 @@ def fetch_from_tmdb(
     best_score = -1.0
 
     for q in candidates:
+        has_ar = bool(re.search(r'[\u0600-\u06FF]', q))
+        langs = ('ar', 'en-US') if has_ar else ('en-US',)
         for y in ([extracted_year, None] if extracted_year else [None]):
-            for lang in ('ar', 'en-US'):
-                if lang == 'ar' and not re.search(r'[\u0600-\u06FF]', q) and q == candidates[0]:
-                    # Try ar first, then en-US
-                    pass
+            for lang in langs:
                 results = query_tmdb_api(q, year=y, language=lang, is_series=is_series)
                 if results:
                     cand, sc = _pick_best_tmdb_candidate(
@@ -692,6 +731,26 @@ def fetch_from_tmdb(
     if not tmdb_id:
         return None
 
+    return fetch_tmdb_by_id(
+        int(tmdb_id),
+        is_series=is_series,
+        expected_year=extracted_year,
+        is_cartoon=cartoon_hint,
+        fallback_match=best_match,
+    )
+
+
+def fetch_tmdb_by_id(
+    tmdb_id: int,
+    is_series: bool = False,
+    expected_year: int = None,
+    is_cartoon: bool = False,
+    fallback_match: dict = None,
+):
+    """Fetches full Arabic/English TMDB metadata and cast profile photos for a known tmdb_id."""
+    if not tmdb_id or not get_tmdb_key():
+        return None
+    best_match = fallback_match or {}
     endpoint = "tv" if is_series else "movie"
     append_credits = "aggregate_credits" if is_series else "credits"
     key = get_tmdb_key()
@@ -700,16 +759,16 @@ def fetch_from_tmdb(
     en_details = {}
     try:
         details = _tmdb_get_json(
-            f"https://api.themoviedb.org/3/{endpoint}/{tmdb_id}?api_key={key}&language=ar&append_to_response={append_credits}",
-            timeout=6,
+            f"https://api.themoviedb.org/3/{endpoint}/{int(tmdb_id)}?api_key={key}&language=ar&append_to_response={append_credits}",
+            timeout=8,
         )
     except Exception:
         details = {}
 
     try:
         en_details = _tmdb_get_json(
-            f"https://api.themoviedb.org/3/{endpoint}/{tmdb_id}?api_key={key}&language=en-US&append_to_response={append_credits}",
-            timeout=6,
+            f"https://api.themoviedb.org/3/{endpoint}/{int(tmdb_id)}?api_key={key}&language=en-US&append_to_response={append_credits}",
+            timeout=8,
         )
     except Exception:
         en_details = {}
@@ -749,7 +808,7 @@ def fetch_from_tmdb(
     backdrop_url = f"{TMDB_IMAGE_BASE_BACKDROP}{backdrop_path}" if backdrop_path and str(backdrop_path).startswith('/') else ""
 
     rel_date = details.get(date_key) or en_details.get(date_key) or best_match.get(date_key) or ''
-    rel_year = int(rel_date[:4]) if len(rel_date) >= 4 and rel_date[:4].isdigit() else extracted_year
+    rel_year = int(rel_date[:4]) if len(rel_date) >= 4 and rel_date[:4].isdigit() else expected_year
 
     vote_count = details.get('vote_count') or en_details.get('vote_count') or best_match.get('vote_count') or 0
     raw_rating = details.get('vote_average') or en_details.get('vote_average') or best_match.get('vote_average')
@@ -757,15 +816,17 @@ def fetch_from_tmdb(
 
     genres_src = details.get('genres') or en_details.get('genres') or []
     genres = [TMDB_GENRES.get(g['id'], g['name']) for g in genres_src if isinstance(g, dict)]
+    genre_ids_all = {g['id'] for g in genres_src if isinstance(g, dict) and g.get('id')}
     if not genres:
         genre_ids = best_match.get('genre_ids') or []
+        genre_ids_all.update(genre_ids)
         genres = [TMDB_GENRES[gid] for gid in genre_ids if gid in TMDB_GENRES]
 
     director_str, cast_list = _extract_cast_and_director(details, en_details, is_series=is_series)
 
     orig_lang = (en_details.get('original_language') or details.get('original_language') or '').strip()
 
-    return {
+    res_dict = {
         "tmdb_id": int(tmdb_id),
         "arabic_title": ar_title if ar_title and ar_title != clean_title else (ar_title if re.search(r'[\u0600-\u06FF]', ar_title or '') else ""),
         "clean_title": clean_title,
@@ -781,6 +842,9 @@ def fetch_from_tmdb(
         "cast": cast_list,
         "language": orig_lang,
     }
+    if 16 in genre_ids_all or is_cartoon:
+        res_dict["is_cartoon"] = 1
+    return res_dict
 
 
 def enrich_single_movie(movie: dict, force_overwrite: bool = False):
@@ -794,7 +858,9 @@ def enrich_single_movie(movie: dict, force_overwrite: bool = False):
     series_title = movie.get('series_title') if is_series else None
     raw_title = (series_title if is_series else None) or movie.get('clean_title') or movie.get('title') or ""
 
-    if not force_overwrite and movie.get('tmdb_id') and movie.get('poster_url') and movie.get('description'):
+    has_tmdb_poster = bool(movie.get('poster_url') and 'image.tmdb.org' in str(movie.get('poster_url')))
+    has_cast = bool(movie.get('cast') or movie.get('cast_json'))
+    if not force_overwrite and movie.get('tmdb_id') and has_tmdb_poster and movie.get('description') and has_cast:
         return m_id, False, raw_title, movie.get('poster_url')
 
     meta = fetch_from_tmdb(
@@ -817,19 +883,32 @@ def enrich_single_movie(movie: dict, force_overwrite: bool = False):
 def run_enrichment_batch(limit: int = 50, force_all: bool = False):
     items = []
     mdb = database.get_mongo_db()
+    proj = {
+        'id': 1, 'title': 1, 'clean_title': 1, 'is_series': 1, 'series_title': 1,
+        'release_year': 1, 'is_cartoon': 1, 'tmdb_id': 1, 'poster_url': 1,
+        'description': 1, 'cast': 1, 'cast_json': 1,
+    }
     if mdb is not None:
         try:
             col = mdb['media_items']
             if force_all:
-                items = list(col.find(
-                    {'is_series': 0},
-                    {'id': 1, 'title': 1, 'clean_title': 1, 'is_series': 1, 'series_title': 1, 'release_year': 1, 'is_cartoon': 1, 'tmdb_id': 1, 'poster_url': 1, 'description': 1}
-                ).sort([('id', -1)]).limit(limit))
+                items = list(col.find({'is_series': 0}, proj).sort([('id', -1)]).limit(limit))
             else:
                 items = list(col.find(
-                    {'is_series': 0, '$or': [{'poster_url': None}, {'poster_url': ''}, {'cast': None}, {'cast': []}]},
-                    {'id': 1, 'title': 1, 'clean_title': 1, 'is_series': 1, 'series_title': 1, 'release_year': 1, 'is_cartoon': 1, 'tmdb_id': 1, 'poster_url': 1, 'description': 1}
+                    {'is_series': 0, '$or': [{'poster_url': None}, {'poster_url': ''}, {'cast': None}, {'cast': []}, {'cast.0': {'$exists': False}}]},
+                    proj,
                 ).sort([('is_transferred', -1), ('id', -1)]).limit(limit))
+                if len(items) < limit:
+                    rem = limit - len(items)
+                    ser_agg = list(col.aggregate([
+                        {'$match': {'is_series': 1, 'series_title': {'$nin': [None, '']}, '$or': [{'poster_url': None}, {'poster_url': ''}, {'cast': None}, {'cast': []}, {'cast.0': {'$exists': False}}]}},
+                        {'$group': {'_id': '$series_title', 'doc': {'$first': '$$ROOT'}}},
+                        {'$limit': rem},
+                    ]))
+                    for s in ser_agg:
+                        d = s.get('doc') or {}
+                        if d.get('id'):
+                            items.append({k: d.get(k) for k in proj})
         except Exception as e:
             print(f"MongoDB batch query notice: {e}")
 
@@ -839,13 +918,13 @@ def run_enrichment_batch(limit: int = 50, force_all: bool = False):
             cursor = conn.cursor()
             if force_all:
                 cursor.execute(
-                    "SELECT id, title, clean_title, is_series, series_title, release_year, is_cartoon, tmdb_id, poster_url, description FROM media_items WHERE is_series = 0 ORDER BY id DESC LIMIT ?",
+                    "SELECT id, title, clean_title, is_series, series_title, release_year, is_cartoon, tmdb_id, poster_url, description, cast_json FROM media_items WHERE is_series = 0 ORDER BY id DESC LIMIT ?",
                     (limit,),
                 )
             else:
                 cursor.execute(
                     """
-                    SELECT id, title, clean_title, is_series, series_title, release_year, is_cartoon, tmdb_id, poster_url, description
+                    SELECT id, title, clean_title, is_series, series_title, release_year, is_cartoon, tmdb_id, poster_url, description, cast_json
                     FROM media_items
                     WHERE is_series = 0 AND (poster_url IS NULL OR poster_url = '' OR cast_json IS NULL OR cast_json = '' OR cast_json = '[]')
                     ORDER BY is_transferred DESC, id DESC LIMIT ?
@@ -853,6 +932,20 @@ def run_enrichment_batch(limit: int = 50, force_all: bool = False):
                     (limit,),
                 )
             items = [dict(r) for r in cursor.fetchall()]
+            if len(items) < limit and not force_all:
+                rem = limit - len(items)
+                cursor.execute(
+                    """
+                    SELECT MIN(id) as id, title, clean_title, is_series, series_title, release_year, is_cartoon, tmdb_id, poster_url, description, cast_json
+                    FROM media_items
+                    WHERE is_series = 1 AND series_title IS NOT NULL AND series_title != ''
+                      AND (poster_url IS NULL OR poster_url = '' OR cast_json IS NULL OR cast_json = '' OR cast_json = '[]')
+                    GROUP BY series_title
+                    ORDER BY id DESC LIMIT ?
+                    """,
+                    (rem,),
+                )
+                items.extend([dict(r) for r in cursor.fetchall()])
             conn.close()
         except Exception as e:
             print(f"SQLite batch query notice: {e}")

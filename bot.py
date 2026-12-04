@@ -681,7 +681,14 @@ async def general_message_handler(event):
     if not event.sender_id:
         return
     raw_text = (event.raw_text or event.text or "").strip()
-    if not raw_text:
+    admin_state = admin_handlers.ADMIN_STATES.get(event.sender_id)
+    is_bcast_media = (
+        admin_state
+        and admin_state.get("action") == "broadcast_await_msg"
+        and admin_handlers.is_admin(event.sender_id)
+        and (getattr(event, "media", None) or getattr(event, "fwd_from", None))
+    )
+    if not raw_text and not is_bcast_media:
         return
 
     clean_cmd_text = raw_text.lstrip('\u200e\u200f \t')
@@ -854,7 +861,7 @@ async def general_message_handler(event):
 
         reply_text = res.get('response_text', '')
         buttons = []
-        is_owner = (event.sender_id == 6641619062)
+        is_owner = admin_handlers.is_owner(event.sender_id)
         for s in res.get('series', [])[:3]:
             btn_text = f"📺 {s['series_title']} ({s['seasons_count']} مواسم)"
             webapp_btn = build_webapp_button(btn_text, build_media_webapp_url(s['first_id']))
@@ -867,10 +874,11 @@ async def general_message_handler(event):
                 buttons.append([webapp_btn])
 
         for m in res.get('movies', [])[:4]:
-            mb = round(m['file_size'] / (1024 * 1024))
-            clean_disp = re.sub(r'[*_~`]+', '', m['clean_title']).strip()
+            mb = round((m.get('file_size') or 0) / (1024 * 1024))
+            clean_disp = re.sub(r'[*_~`]+', '', m.get('clean_title') or '').strip()
+            qual = m.get('quality') or 'HD'
             webapp_btn = build_webapp_button(
-                f"🎬 {clean_disp[:28]} ({m['quality']} | {mb}MB)",
+                f"🎬 {clean_disp[:28]} ({qual} | {mb}MB)",
                 build_media_webapp_url(m['id'])
             )
             if is_owner:
@@ -926,7 +934,7 @@ async def general_message_handler(event):
         return
 
     buttons = []
-    is_owner = (event.sender_id == 6641619062)
+    is_owner = admin_handlers.is_owner(event.sender_id)
     # 1. Add Series results (Mini App WebView)
     for s in series_list:
         btn_text = f"📺 {s['series_title']} ({s['seasons_count']} مواسم | {s['episodes_count']} حلقة)"
@@ -941,9 +949,10 @@ async def general_message_handler(event):
 
     # 2. Add Movie results (Mini App WebView)
     for m in movies_list:
-        mb = round(m['file_size'] / (1024 * 1024))
-        clean_disp = re.sub(r'[*_~`]+', '', m['clean_title']).strip()
-        btn_text = f"🎬 {clean_disp[:28]} ({m['quality']} | {mb}MB)"
+        mb = round((m.get('file_size') or 0) / (1024 * 1024))
+        clean_disp = re.sub(r'[*_~`]+', '', m.get('clean_title') or '').strip()
+        qual = m.get('quality') or 'HD'
+        btn_text = f"🎬 {clean_disp[:28]} ({qual} | {mb}MB)"
         webapp_btn = build_webapp_button(btn_text, build_media_webapp_url(m['id']))
         if is_owner:
             buttons.append([
@@ -1322,7 +1331,7 @@ def build_series_seasons_view(item_id: int, is_owner: bool = False):
     return text, season_buttons
 
 async def display_series_by_id(chat_id, item_id, reply_to=None):
-    is_owner = (chat_id == 6641619062)
+    is_owner = admin_handlers.is_owner(chat_id)
     text, buttons = build_series_seasons_view(item_id, is_owner=is_owner)
     if not text:
         await safe_send_message(chat_id, "⚠️ المسلسل غير متوفر.", reply_to=reply_to)
@@ -1345,7 +1354,7 @@ async def series_card_handler(event):
             return
 
     item_id = int(event.pattern_match.group(1))
-    is_owner = (event.sender_id == 6641619062)
+    is_owner = admin_handlers.is_owner(event.sender_id)
     text, buttons = build_series_seasons_view(item_id, is_owner=is_owner)
     if not text:
         await safe_answer(event, "⚠️ المسلسل غير متوفر.", alert=True)
@@ -1385,15 +1394,20 @@ async def season_episodes_handler(event):
         return
 
     episode_buttons = []
+    truncated = len(episodes) > 90
     row_btns = []
-    for ep in episodes:
-        ep_text = f"🎬 الحلقة {ep['episode_num']}"
+    for ep in episodes[:90]:
+        ep_num = ep.get('episode_num') or 1
+        ep_text = f"🎬 الحلقة {ep_num}"
         row_btns.append(build_webapp_button(ep_text, build_media_webapp_url(ep['id'], is_episode=True)))
         if len(row_btns) == 2:
             episode_buttons.append(row_btns)
             row_btns = []
     if row_btns:
         episode_buttons.append(row_btns)
+
+    if truncated:
+        episode_buttons.append([build_webapp_button(f"📺 عرض جميع الحلقات ({len(episodes)}) في التطبيق", build_media_webapp_url(item_id))])
 
     episode_buttons.append([
         Button.inline("قائمة المواسم", data=f"series_{item_id}"),
@@ -1431,13 +1445,16 @@ async def deliver_episode_by_id(chat_id, ep_id, callback_event=None, reply_to=No
             await safe_send_message(chat_id, "⚠️ الحلقة غير متوفرة.", reply_to=reply_to)
         return
 
-    is_owner = (chat_id == 6641619062)
+    is_owner = admin_handlers.is_owner(chat_id)
     text, buttons = build_media_webapp_card(item, is_episode=True, is_owner=is_owner)
-    next_ep = get_next_episode(item['series_title'], item['season_num'], item['episode_num'])
+    s_title = item.get('series_title') or item.get('clean_title') or ''
+    s_num = item.get('season_num') or 1
+    ep_num = item.get('episode_num') or 0
+    next_ep = get_next_episode(s_title, s_num, ep_num) if s_title else None
     if next_ep:
         buttons.append([build_webapp_button("الحلقة التالية ▶️", build_media_webapp_url(next_ep['id'], is_episode=True))])
     buttons.append([
-        Button.inline("قائمة الحلقات", data=f"season_{item['id']}_{item['season_num']}"),
+        Button.inline("قائمة الحلقات", data=f"season_{item['id']}_{s_num}"),
         Button.inline("قائمة المواسم", data=f"series_{item['id']}")
     ])
 
@@ -1490,7 +1507,7 @@ async def deliver_movie_by_id(chat_id, movie_id, callback_event=None, reply_to=N
             await display_series_by_id(chat_id, movie_id, reply_to=reply_to)
         return
 
-    is_owner = (chat_id == 6641619062)
+    is_owner = admin_handlers.is_owner(chat_id)
     text, buttons = build_media_webapp_card(item, is_episode=False, is_owner=is_owner)
     if callback_event:
         await safe_answer(callback_event)
@@ -1503,7 +1520,7 @@ async def deliver_movie_by_id(chat_id, movie_id, callback_event=None, reply_to=N
 
 @bot.on(events.CallbackQuery(pattern=r'^copylink_(?:(movie|series|ep)_)?(\d+)'))
 async def copy_link_handler(event):
-    if event.sender_id != 6641619062:
+    if not admin_handlers.is_owner(event.sender_id):
         await safe_answer(event, "⚠️ هذه الميزة مخصصة للمطور فقط.", alert=True)
         return
 
@@ -1523,7 +1540,8 @@ async def copy_link_handler(event):
         link_type = "series"
 
     if link_type == "series":
-        title = item['series_title'] if item else f"المسلسل رقم {item_id}"
+        title = (item.get('series_title') or item.get('clean_title')) if item else None
+        title = title or f"المسلسل رقم {item_id}"
         link = f"https://t.me/{bot_clean_user}?start=series_{item_id}"
         header = "📺 رابط المسلسل المباشر (حصري لك):"
         card_content = f"📺 **المسلسل:** `{title}`"
@@ -1531,7 +1549,8 @@ async def copy_link_handler(event):
         alert_msg = "✅ تم توليد رابط المسلسل بنجاح!"
     elif link_type == "ep":
         if item:
-            title = f"{item.get('series_title', 'مسلسل')} - الموسم {item.get('season_num', 1)} الحلقة {item.get('episode_num', 1)}"
+            s_t = item.get('series_title') or item.get('clean_title') or 'مسلسل'
+            title = f"{s_t} - الموسم {item.get('season_num') or 1} الحلقة {item.get('episode_num') or 1}"
         else:
             title = f"الحلقة رقم {item_id}"
         link = f"https://t.me/{bot_clean_user}?start=ep_{item_id}"
@@ -1540,7 +1559,8 @@ async def copy_link_handler(event):
         share_title = f"🎬 شاهد {title}"
         alert_msg = "✅ تم توليد رابط الحلقة بنجاح!"
     else:
-        title = item['clean_title'] if item else f"الفيلم رقم {item_id}"
+        title = (item.get('clean_title') or item.get('title')) if item else None
+        title = title or f"الفيلم رقم {item_id}"
         link = f"https://t.me/{bot_clean_user}?start=movie_{item_id}"
         header = "🎬 رابط الفيلم المباشر (حصري لك):"
         card_content = f"🎬 **الفيلم:** `{title}`"
@@ -1624,14 +1644,15 @@ async def main(state_dict: dict = None):
                 pass
             print("Bot menu commands registered successfully in background!")
         except Exception as e:
-            print(f"Notice setting bot commands: {e}")
+            print(f"Notice setting bot commands: {security_service.mask_secret(str(e))}")
 
         try:
             admin_service.init_user_cache()
         except Exception as e:
-            print(f"Notice init user cache: {e}")
+            print(f"Notice init user cache: {security_service.mask_secret(str(e))}")
 
     while True:
+        health_task = None
         try:
             print("Connecting Bot @zxeeabot...")
             await bot.start(bot_token=BOT_TOKEN)
@@ -1655,7 +1676,7 @@ async def main(state_dict: dict = None):
                         with open(sess_file, 'w', encoding='utf-8') as f:
                             f.write(s_str)
                 except Exception as save_err:
-                    print(f"Notice saving persistent session: {save_err}")
+                    print(f"Notice saving persistent session: {security_service.mask_secret(str(save_err))}")
 
             if state_dict is not None:
                 state_dict["connected"] = True
@@ -1680,14 +1701,14 @@ async def main(state_dict: dict = None):
                             consecutive_fails = 0
                     except Exception as he:
                         consecutive_fails += 1
-                        print(f"⚠️ Bot health check notice ({consecutive_fails}/3): {he}", flush=True)
+                        print(f"⚠️ Bot health check notice ({consecutive_fails}/3): {security_service.mask_secret(str(he))}", flush=True)
 
                     if consecutive_fails >= 3:
                         print("🚨 Bot health check failed 3 times consecutively. Triggering auto-recovery exit...", flush=True)
                         import os
                         os._exit(1)
 
-            asyncio.create_task(_bot_health_checker())
+            health_task = asyncio.create_task(_bot_health_checker())
 
             await bot.run_until_disconnected()
         except errors.FloodWaitError as fwe:
@@ -1698,11 +1719,15 @@ async def main(state_dict: dict = None):
                 state_dict["last_error"] = f"FloodWait {wait_s}s"
             await asyncio.sleep(wait_s)
         except Exception as e:
-            print(f"Bot disconnected ({e}). Reconnecting in 5s...", flush=True)
+            safe_err = security_service.mask_secret(str(e))
+            print(f"Bot disconnected ({safe_err}). Reconnecting in 5s...", flush=True)
             if state_dict is not None:
                 state_dict["connected"] = False
-                state_dict["last_error"] = str(e)
+                state_dict["last_error"] = safe_err
             await asyncio.sleep(5)
+        finally:
+            if health_task is not None and not health_task.done():
+                health_task.cancel()
 
 if __name__ == "__main__":
     asyncio.run(main())

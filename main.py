@@ -889,8 +889,8 @@ class HealthHandler(BaseHTTPRequestHandler):
 
         if path.startswith("/api/series/") and path.endswith("/episodes"):
             try:
-                parts = path.strip("/").split("/")
-                series_key = urllib.parse.unquote(parts[2])
+                raw_mid = path[len("/api/series/"):-len("/episodes")].strip("/")
+                series_key = urllib.parse.unquote(raw_mid)
                 import database, repository
                 eps = database.get_series_episodes(series_key)
                 ctx, _ = self.get_auth_context()

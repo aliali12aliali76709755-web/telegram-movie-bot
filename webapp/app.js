@@ -231,7 +231,7 @@
       switchView("account");
     } else if (param === "library" || qs.get("tab") === "library") {
       switchView("library");
-    } else if (/^(movie_|ep_)?\d+$/.test(param)) {
+    } else if (/^(movie_|series_|ep_)?\d+$/.test(param)) {
       const mid = parseInt(param.replace(/\D+/g, ""), 10);
       if (mid > 0) openMovieDetails(mid);
     }
@@ -276,7 +276,7 @@
   // 3. SHARED CARD RENDERER (SAFE HTML ESCAPED)
   // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
   function buildMediaCardHtml(m, compact = false) {
-    const rawTitle = cleanDisplayTitle(m.arabic_title || m.title) || "بدون عنوان";
+    const rawTitle = cleanDisplayTitle(m.arabic_title) || cleanDisplayTitle(m.title) || "بدون عنوان";
     const title = escapeHtml(rawTitle);
     const poster = safeUrl(m.poster_url || m.backdrop_url);
     const isSeries = Number(m.is_series) === 1;
@@ -389,7 +389,7 @@
     if (nextBtn) nextBtn.classList.toggle("sm:flex", multi);
 
     slides.innerHTML = state.featured.map((m, idx) => {
-      const title = escapeHtml(cleanDisplayTitle(m.arabic_title || m.title) || "عمل مميز");
+      const title = escapeHtml(cleanDisplayTitle(m.arabic_title) || cleanDisplayTitle(m.title) || "عمل مميز");
       const bg = safeUrl(m.backdrop_url || m.poster_url);
       const desc = escapeHtml(cleanDisplayDescription(m.description || ""));
       return `
@@ -630,12 +630,26 @@
 
     const descEl = document.getElementById("modalDescription");
     const descSection = document.getElementById("modalDescSection");
+    const descToggleBtn = document.getElementById("modalDescToggleBtn");
     const cleanedDesc = cleanDisplayDescription(m.description || m.full_synopsis || m.english_description || "");
     if (cleanedDesc) {
       descEl.textContent = cleanedDesc;
       descSection.classList.remove("hidden");
+      if (descToggleBtn) {
+        if (cleanedDesc.length > 260) {
+          descEl.classList.add("line-clamp-4");
+          descToggleBtn.textContent = "عرض المزيد";
+          descToggleBtn.setAttribute("aria-expanded", "false");
+          descToggleBtn.classList.remove("hidden");
+        } else {
+          descEl.classList.remove("line-clamp-4");
+          descToggleBtn.classList.add("hidden");
+        }
+      }
     } else {
       descEl.textContent = "لا يتوفر وصف مفصل لهذا العمل في قاعدة البيانات حالياً.";
+      descEl.classList.remove("line-clamp-4");
+      descToggleBtn?.classList.add("hidden");
       descSection.classList.remove("hidden");
     }
 
@@ -919,9 +933,10 @@
     showPlayerControls(false);
 
     if (titleEl) {
-      titleEl.textContent = cleanDisplayTitle(
-        labelTitle || state.currentModalItem?.arabic_title || state.currentModalItem?.title || ""
-      );
+      titleEl.textContent = cleanDisplayTitle(labelTitle)
+        || cleanDisplayTitle(state.currentModalItem?.arabic_title)
+        || cleanDisplayTitle(state.currentModalItem?.title)
+        || "";
     }
 
     const progBar = document.getElementById("playerProgressBar");
@@ -1781,6 +1796,15 @@
 
     document.getElementById("modalCloseBtn")?.addEventListener("click", closeModal);
     document.getElementById("modalBackdropClose")?.addEventListener("click", closeModal);
+    document.getElementById("modalDescToggleBtn")?.addEventListener("click", () => {
+      const descEl = document.getElementById("modalDescription");
+      const btn = document.getElementById("modalDescToggleBtn");
+      if (!descEl || !btn) return;
+      const expanded = !descEl.classList.contains("line-clamp-4");
+      descEl.classList.toggle("line-clamp-4", expanded);
+      btn.textContent = expanded ? "عرض المزيد" : "عرض أقل";
+      btn.setAttribute("aria-expanded", String(!expanded));
+    });
     document.getElementById("modalPlayBtn")?.addEventListener("click", () => {
       const m = state.currentModalItem;
       if (!m) return;
@@ -1793,7 +1817,7 @@
           showNotice("لا توجد حلقات قابلة للتشغيل لهذا المسلسل حالياً.");
         }
       } else {
-        startPlaybackForMedia(m.id, m.watch_progress?.position_sec || 0, m.arabic_title || m.title);
+        startPlaybackForMedia(m.id, m.watch_progress?.position_sec || 0, cleanDisplayTitle(m.arabic_title) || cleanDisplayTitle(m.title));
       }
     });
     document.getElementById("modalDownloadBtn")?.addEventListener("click", (e) => {
@@ -1807,7 +1831,7 @@
           showNotice("اختر الحلقة المطلوبة من قائمة الحلقات للتحميل.");
         }
       } else {
-        downloadMedia(m.id, m.arabic_title || m.title, e.currentTarget);
+        downloadMedia(m.id, cleanDisplayTitle(m.arabic_title) || cleanDisplayTitle(m.title), e.currentTarget);
       }
     });
     document.getElementById("modalFavBtn")?.addEventListener("click", () => {
@@ -1820,7 +1844,7 @@
       const m = state.currentModalItem;
       if (!m) return;
       const shareUrl = `https://t.me/zxeeabot?start=movie_${m.id}`;
-      const shareText = `${cleanDisplayTitle(m.arabic_title || m.title)} عبر سينما جيت @zxeeabot`;
+      const shareText = `${cleanDisplayTitle(m.arabic_title) || cleanDisplayTitle(m.title)} عبر سينما جيت @zxeeabot`;
       const tgUrl = `https://t.me/share/url?url=${encodeURIComponent(shareUrl)}&text=${encodeURIComponent(shareText)}`;
       if (tg && tg.openTelegramLink) tg.openTelegramLink(tgUrl);
       else window.open(tgUrl, "_blank");
@@ -1874,9 +1898,17 @@
       }
     });
 
-    // Admin forms
-    document.getElementById("adminContentSearch")?.addEventListener("input", () => loadAdminContent());
-    document.getElementById("adminUserSearch")?.addEventListener("input", () => loadAdminUsers());
+    // Admin forms (debounced search inputs)
+    let admContentDebounce = null;
+    let admUserDebounce = null;
+    document.getElementById("adminContentSearch")?.addEventListener("input", () => {
+      if (admContentDebounce) clearTimeout(admContentDebounce);
+      admContentDebounce = setTimeout(() => loadAdminContent(), 250);
+    });
+    document.getElementById("adminUserSearch")?.addEventListener("input", () => {
+      if (admUserDebounce) clearTimeout(admUserDebounce);
+      admUserDebounce = setTimeout(() => loadAdminUsers(), 250);
+    });
     document.getElementById("adminShowAddFormBtn")?.addEventListener("click", () => {
       document.getElementById("admEditId").value = "";
       const fTitle = document.getElementById("admFormTitle");

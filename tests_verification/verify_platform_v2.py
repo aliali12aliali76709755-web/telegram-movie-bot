@@ -110,8 +110,8 @@ def run_unit_tests():
     assert not security_service.is_safe_external_url("https://127.0.0.1/secret")
     assert not security_service.is_safe_external_url("https://169.254.169.254/latest/meta-data")
     assert not security_service.is_safe_external_url("javascript:alert(1)")
-    masked = security_service.mask_secret("token 8884645024:AAFeLLIRVmUJm6LNyDKX6vQUrrLl3ICM0RI mongodb+srv://user:pass@host/db rnd_abc123456789")
-    assert "AAFeLLIRVm" not in masked and "user:pass@" not in masked and "rnd_abc123456789" not in masked
+    masked = security_service.mask_secret("token 123456789:TEST_MASK_TOKEN_0123456789_ABCDEFGHIJK mongodb+srv://user:pass@host/db rnd_abc123456789")
+    assert "TEST_MASK_TOKEN" not in masked and "user:pass@" not in masked and "rnd_abc123456789" not in masked
     print("  [PASS] SSRF URL filter & secret redaction")
 
     # 5. Bot Native WebView Button builder

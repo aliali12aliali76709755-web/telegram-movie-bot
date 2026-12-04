@@ -111,6 +111,12 @@ body {
 .overflow-hidden {
   overflow: hidden;
 }
+.line-clamp-4 {
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
 
 /* Modal & Player Core Geometry (independent of Tailwind CDN) */
 #movieModal,
