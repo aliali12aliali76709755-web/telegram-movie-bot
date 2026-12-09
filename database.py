@@ -343,7 +343,7 @@ def clean_display_title(raw_title: str) -> str:
     text = re.sub(r'\s*(?:مترجم(?:ة)?|مدبلج(?:ة)?|كامل(?:ة)?|#?الجودة|#?جودة|اون\s*لاين|اونلاين|حصريا|حصري)\b', ' ', text, flags=re.I)
     for _ in range(3):
         stripped = re.sub(
-            r'^(?:فيلم|فلم|مسلسل|سلسلة|انمي|أنمي|كرتون|مشاهدة|تحميل)\s*(?:كوري|تركي|أجنبي|اجنبي|عربي|هندي|كرتون|أنمي|انمي)?\s*[:\-–—]?\s*',
+            r'^(?:فيلم|فلم|مسلسل|سلسلة|انمي|أنمي|كرتون|مشاهدة|تحميل|watch|stream|download)\s*(?:كوري|تركي|أجنبي|اجنبي|عربي|هندي|كرتون|أنمي|انمي)?\s*[:\-–—]?\s*',
             '',
             text.strip(),
             flags=re.I,
@@ -352,7 +352,17 @@ def clean_display_title(raw_title: str) -> str:
             break
         text = stripped
     text = re.sub(r'\s*\|\|\s*', ' ', text)
-    text = re.sub(r'["“”]+', ' ', text)
+    text = re.sub(r'["“”#]+', ' ', text)
+    text = re.sub(r'\(\s*\)', ' ', text)
+    text = re.sub(r'^\s*\(([^()]+)\)\s*(?=(?:19\d\d|20[0-3]\d)?\s*$)', r'\1 ', text)
+    text = re.sub(r'\s+', ' ', text).strip(' -|:.,')
+    text = re.sub(r'\((\d{4})$', r'(\1)', text)
+    if text.count('(') > text.count(')'):
+        text = text.replace('(', ' ')
+    if text.count(')') > text.count('('):
+        text = text.replace(')', ' ')
+    if text.count('[') != text.count(']'):
+        text = text.replace('[', ' ').replace(']', ' ')
     return re.sub(r'\s+', ' ', text).strip(' -|:.,')
 
 
@@ -531,6 +541,7 @@ def add_media_item(parsed_data, raw_caption, source_chat_id, source_msg_id,
         except Exception:
             pass
 
+    invalidate_catalog_cache()
     return item_id
 
 ARABIC_MAPPINGS = {
@@ -798,32 +809,75 @@ def extract_movie_part(title: str) -> int:
 
     return 1
 
+def _quality_rank(q: str) -> int:
+    ql = str(q or '').strip().lower()
+    if '4k' in ql or '2160' in ql:
+        return 5
+    if '1080' in ql or 'fhd' in ql:
+        return 4
+    if ql == 'hd' or 'web-dl' in ql or 'bluray' in ql:
+        return 3
+    if '720' in ql:
+        return 2
+    if '480' in ql:
+        return 1
+    return 0
+
+
+def _base_dedup_title(title: str) -> str:
+    t = clean_display_title(title or '')
+    t = re.sub(r'\(\s*(?:19\d\d|20[0-3]\d)\s*\)', ' ', t)
+    t_no_yr = re.sub(r'\b(?:19\d\d|20[0-3]\d)\b', ' ', t)
+    if re.search(r'[A-Za-z\u0600-\u06FF]', re.sub(r'[\W_]+', '', t_no_yr)):
+        t = t_no_yr
+    t = re.sub(r'\b(?:chapter|part|vol|volume|season|الموسم|الجزء)\s*[0-9ivx]+\b', ' ', t, flags=re.I)
+    t = re.sub(r'\b[2-9]\b', ' ', t)
+    return normalize_arabic(clean_text(t))
+
+
+def _canonical_work_key(doc: dict) -> tuple:
+    is_ser = int(doc.get('is_series') or 0)
+    tid = doc.get('tmdb_id')
+    if is_ser == 1:
+        if tid:
+            return ('S', int(tid))
+        st = clean_series_name(doc.get('series_title') or '') or clean_display_title(doc.get('clean_title') or doc.get('title') or '')
+        return ('S_t', _base_dedup_title(st))
+    if tid:
+        return ('M', int(tid))
+    t_raw = doc.get('clean_title') or doc.get('title') or ''
+    part = extract_movie_part(t_raw)
+    yr = int(doc.get('release_year') or 0) if doc.get('release_year') else 0
+    return ('M_t', _base_dedup_title(t_raw), part, yr)
+
+
 def deduplicate_movie_candidates(movies):
+    """Deduplicates movie uploads at the real-work level (by tmdb_id or normalized base title + part + year)."""
     def preference_key(m):
-        t = m['clean_title']
+        t = m.get('clean_title') or ''
         has_year = 1 if re.search(r'\b(19\d\d|20\d\d)\b', t) else 0
-        return (has_year, m.get('file_size', 0))
+        has_poster = 1 if m.get('poster_url') else 0
+        q_rk = _quality_rank(m.get('quality'))
+        return (has_year, has_poster, q_rk, m.get('file_size', 0), m.get('id', 0))
 
     sorted_candidates = sorted(movies, key=preference_key, reverse=True)
     unique_movies = []
     seen = set()
 
     for m in sorted_candidates:
-        title = m['clean_title']
-        size_bytes = m.get('file_size', 0)
-        size_mb = round(size_bytes / (1024 * 1024))
+        tid = m.get('tmdb_id')
+        if tid:
+            sig = ('tmdb', int(tid))
+        else:
+            title = m.get('clean_title') or ''
+            base = _base_dedup_title(title)
+            part = extract_movie_part(title)
+            yr_m = re.search(r'\b(19\d\d|20[0-3]\d)\b', title)
+            yr = int(m.get('release_year') or (yr_m.group(1) if yr_m else 0) or 0)
+            sig = ('txt', base, part, yr)
 
-        base = clean_text(re.sub(r'\b(19\d\d|20\d\d)\b', '', title))
-        base = re.sub(r'\b(chapter|part|vol|volume|الجزء)\s*[0-9ivx]+\b', '', base, flags=re.I).strip()
-        base = re.sub(r'\b[2-9]\b', '', base).strip()
-
-        part = extract_movie_part(title)
-        size_bucket = round(size_mb / 40.0) * 40 if size_mb > 0 else 0
-
-        sig = (base, part, size_bucket)
         if sig in seen:
             continue
-
         seen.add(sig)
         unique_movies.append(m)
 
@@ -838,6 +892,12 @@ _CATALOG_CACHE = {
     'last_refresh': 0.0
 }
 _CATALOG_LOCK = threading.Lock()
+_MOVIES_LIST_CACHE = {}
+
+def invalidate_catalog_cache():
+    with _CATALOG_LOCK:
+        _CATALOG_CACHE['last_refresh'] = 0.0
+    _MOVIES_LIST_CACHE.clear()
 
 def refresh_catalog_cache(force: bool = False):
     now = time.time()
@@ -845,23 +905,22 @@ def refresh_catalog_cache(force: bool = False):
         return
 
     with _CATALOG_LOCK:
-        # Double-check inside lock
         if not force and (now - _CATALOG_CACHE['last_refresh']) < 300.0 and _CATALOG_CACHE['movies']:
             return
 
-        loaded_series = []
+        raw_series = []
         loaded_movies = []
 
         mdb = get_mongo_db()
         if mdb is not None:
             col = mdb['media_items']
-            # Load published series summary
+            # Load published transferred series summary
             pipeline = [
-                {'$match': {'is_series': 1, '$or': [{'status': {'$exists': False}}, {'status': None}, {'status': 'published'}]}},
+                {'$match': {'is_series': 1, 'target_msg_id': {'$gt': 0}, '$or': [{'status': {'$exists': False}}, {'status': None}, {'status': 'published'}]}},
                 {'$sort': {'poster_url': -1, 'rating': -1, 'id': 1}},
                 {'$group': {
                     '_id': '$series_title',
-                    'seasons_count': {'$addToSet': '$season_num'},
+                    'seasons_set': {'$addToSet': '$season_num'},
                     'episodes_count': {'$sum': 1},
                     'first_id': {'$min': '$id'},
                     'rating': {'$max': '$rating'},
@@ -869,30 +928,33 @@ def refresh_catalog_cache(force: bool = False):
                     'genres': {'$first': '$genres'},
                     'arabic_title': {'$first': '$arabic_title'},
                     'poster_url': {'$first': '$poster_url'},
+                    'tmdb_id': {'$first': '$tmdb_id'},
                     'is_cartoon': {'$max': '$is_cartoon'},
                 }}
             ]
             for doc in col.aggregate(pipeline):
                 st = doc['_id']
                 if st:
-                    loaded_series.append({
+                    raw_series.append({
                         'is_series': 1,
                         'series_title': st,
-                        'seasons_count': len(doc.get('seasons_count', [])),
+                        'seasons_set': set(doc.get('seasons_set') or []),
                         'episodes_count': doc.get('episodes_count', 0),
                         'first_id': doc.get('first_id', 0),
                         'rating': doc.get('rating') or 0,
                         'release_year': doc.get('release_year') or 0,
                         'genres': doc.get('genres') or '',
                         'arabic_title': doc.get('arabic_title') or '',
+                        'poster_url': doc.get('poster_url') or '',
                         'has_poster': 1 if doc.get('poster_url') else 0,
+                        'tmdb_id': doc.get('tmdb_id'),
                         'is_cartoon': doc.get('is_cartoon') or 0,
                     })
 
             # Load transferred published movies
             m_docs = list(col.find(
                 {'is_series': 0, 'target_msg_id': {'$gt': 0}, '$or': [{'status': {'$exists': False}}, {'status': None}, {'status': 'published'}]},
-                {'id': 1, 'clean_title': 1, 'quality': 1, 'file_size': 1, 'duration': 1, 'target_msg_id': 1}
+                {'id': 1, 'clean_title': 1, 'arabic_title': 1, 'release_year': 1, 'tmdb_id': 1, 'poster_url': 1, 'quality': 1, 'file_size': 1, 'duration': 1, 'target_msg_id': 1}
             ))
             for m in m_docs:
                 loaded_movies.append(m)
@@ -904,33 +966,81 @@ def refresh_catalog_cache(force: bool = False):
                        COUNT(*) as episodes_count, MIN(id) as first_id,
                        MAX(rating) as rating, MAX(release_year) as release_year,
                        MAX(genres) as genres, MAX(arabic_title) as arabic_title,
+                       MAX(poster_url) as poster_url, MAX(tmdb_id) as tmdb_id,
                        MAX(CASE WHEN poster_url IS NOT NULL AND poster_url != '' THEN 1 ELSE 0 END) as has_poster,
                        MAX(is_cartoon) as is_cartoon
                 FROM media_items
-                WHERE is_series = 1 AND (status IS NULL OR status = 'published')
+                WHERE is_series = 1 AND target_msg_id > 0 AND (status IS NULL OR status = 'published')
                 GROUP BY series_title
             ''')
-            loaded_series = [dict(r) for r in c.fetchall()]
+            for r in c.fetchall():
+                d = dict(r)
+                if d.get('series_title'):
+                    d['seasons_set'] = set(range(1, max(1, int(d.get('seasons_count') or 1)) + 1))
+                    raw_series.append(d)
 
             c.execute('''
-                SELECT id, clean_title, quality, file_size, duration, target_msg_id
+                SELECT id, clean_title, arabic_title, release_year, tmdb_id, poster_url, quality, file_size, duration, target_msg_id
                 FROM media_items
                 WHERE is_series = 0 AND target_msg_id > 0 AND (status IS NULL OR status = 'published')
             ''')
             loaded_movies = [dict(r) for r in c.fetchall()]
             conn.close()
 
+        # Merge split series rows sharing same tmdb_id or normalized base series title (e.g. '#شارع الاعشى' & 'شارع الاعشى')
+        merged_series = {}
+        for s in raw_series:
+            tid = s.get('tmdb_id')
+            st_raw = str(s.get('series_title') or '').strip()
+            if not st_raw:
+                continue
+            st_clean = clean_series_name(st_raw) or st_raw
+            gkey = ('S', int(tid)) if tid else ('S_t', _base_dedup_title(st_clean))
+            cur = merged_series.get(gkey)
+            if not cur:
+                cur = dict(s)
+                cur['all_series_titles'] = [st_raw]
+                cur['seasons_count'] = len(s.get('seasons_set') or {1})
+                merged_series[gkey] = cur
+            else:
+                if st_raw not in cur['all_series_titles']:
+                    cur['all_series_titles'].append(st_raw)
+                cur['seasons_set'] = set(cur.get('seasons_set') or set()) | set(s.get('seasons_set') or set())
+                cur['seasons_count'] = max(cur.get('seasons_count', 1), len(cur['seasons_set']))
+                cur['episodes_count'] += s.get('episodes_count', 0)
+                cur['rating'] = max(cur.get('rating') or 0, s.get('rating') or 0)
+                cur['release_year'] = max(cur.get('release_year') or 0, s.get('release_year') or 0)
+                cur['is_cartoon'] = max(cur.get('is_cartoon') or 0, s.get('is_cartoon') or 0)
+                # Prefer cleaner representative title & populated poster/genres
+                cur_st = str(cur.get('series_title') or '')
+                if (s.get('has_poster') and not cur.get('has_poster')) or (len(st_clean) > 0 and '#' in cur_st and '#' not in st_raw):
+                    cur['series_title'] = st_raw
+                    cur['first_id'] = s.get('first_id', cur['first_id'])
+                    if s.get('poster_url'):
+                        cur['poster_url'] = s['poster_url']
+                        cur['has_poster'] = 1
+                    if s.get('arabic_title'):
+                        cur['arabic_title'] = s['arabic_title']
+                    if s.get('genres'):
+                        cur['genres'] = s['genres']
+                else:
+                    cur['first_id'] = min(cur['first_id'], s.get('first_id', cur['first_id']))
+
+        loaded_series = list(merged_series.values())
+
         # Precompute search metadata on all items for microsecond speed
         for s in loaded_series:
-            s_norm = normalize_arabic(clean_text(s['series_title']))
+            combined_s = " ".join([s.get('series_title') or '', s.get('arabic_title') or '', " ".join(s.get('all_series_titles') or [])])
+            s_norm = normalize_arabic(clean_text(combined_s))
             s['norm'] = s_norm
-            s['words'] = [w for w in s_norm.split() if len(w) >= 2]
+            s['words'] = list(dict.fromkeys(w for w in s_norm.split() if len(w) >= 2))
             s['words_core'] = [strip_ar_prefix(w) for w in s['words']]
 
         for m in loaded_movies:
-            m_norm = normalize_arabic(clean_text(m['clean_title']))
+            combined_m = f"{m.get('clean_title') or ''} {m.get('arabic_title') or ''}".strip()
+            m_norm = normalize_arabic(clean_text(combined_m))
             m['norm'] = m_norm
-            m['words'] = [w for w in m_norm.split() if len(w) >= 2]
+            m['words'] = list(dict.fromkeys(w for w in m_norm.split() if len(w) >= 2))
             m['words_core'] = [strip_ar_prefix(w) for w in m['words']]
 
         _CATALOG_CACHE['series'] = loaded_series
@@ -1081,6 +1191,7 @@ def mark_transferred(source_chat_id: int, source_msg_id: int, target_msg_id: int
             )
         except Exception:
             pass
+    invalidate_catalog_cache()
 
 def get_next_episode(series_title: str, season_num: int, current_ep: int):
     mdb = get_mongo_db()
@@ -1309,6 +1420,7 @@ def update_media_metadata(item_id: int, meta: dict, series_title: str = None):
         conn.close()
     except Exception:
         pass
+    invalidate_catalog_cache()
 
 MOVIES_CHANNEL = -1004477353424
 SERIES_CHANNEL = -1004453601662
@@ -1484,10 +1596,38 @@ def _normalize_media_doc(row: dict) -> dict:
         "is_transferred": row.get('is_transferred', 0),
         "target_msg_id": row.get('target_msg_id'),
         "channel_id": channel_id,
+        "tmdb_id": row.get('tmdb_id'),
         "status": row.get('status') or "published",
         "age_rating": row.get('age_rating') or "",
         "language": row.get('language') or ""
     }
+
+
+def _dedup_ranked_media_rows(rows: list) -> list:
+    """Collapse duplicate uploads/episodes into one best representative per canonical work while preserving sort rank."""
+    order = []
+    best = {}
+    for row in rows:
+        k = _canonical_work_key(row)
+        pref = (
+            1 if str(row.get('poster_url') or '').strip() else 0,
+            _quality_rank(row.get('quality')),
+            int(row.get('file_size') or 0),
+            int(row.get('id') or 0),
+        )
+        if k not in best:
+            order.append(k)
+            best[k] = (pref, row)
+        elif pref > best[k][0]:
+            best[k] = (pref, row)
+    return [best[k][1] for k in order]
+
+
+def _finalize_collapsed_list_item(doc: dict) -> dict:
+    item = format_movie_for_api(doc)
+    if item.get('is_series') == 1 and item.get('series_title'):
+        item['title'] = item['series_title']
+    return item
 
 
 def format_movie_for_api(row: dict) -> dict:
@@ -1500,21 +1640,32 @@ def get_miniapp_movies(page: int = 1, limit: int = 24, query: str = None,
                        include_unpublished: bool = False) -> dict:
     """
     High-performance paginated API for the Telegram Mini App.
-    Seamlessly works with MongoDB Atlas (primary on Render) and SQLite (local).
+    Deduplicates movie quality copies and collapses series episodes while supporting MongoDB Atlas & SQLite.
     Supports content_type: 'all', 'movies', 'series', 'cartoons'.
     """
     if content_type == 'series' or is_series == 1:
         return get_miniapp_series(page=page, limit=limit, query=query, genre=genre, year=year, sort=sort)
 
     offset = max(0, (page - 1) * limit)
-    mdb = get_mongo_db()
+    cache_key = (
+        str(content_type or 'all'),
+        int(is_series) if is_series is not None else None,
+        str(sort or 'featured'),
+        str(query or '').strip().lower(),
+        str(genre or '').strip().lower(),
+        int(year) if year else None,
+        str(language or '').strip().lower(),
+        bool(include_unpublished),
+    )
 
+    mdb = get_mongo_db()
     if mdb is not None:
         try:
             col = mdb['media_items']
             and_clauses = []
             if not include_unpublished:
-                and_clauses.append({'status': 'published'})
+                and_clauses.append({'$or': [{'status': {'$exists': False}}, {'status': None}, {'status': 'published'}]})
+                and_clauses.append({'is_transferred': 1, 'target_msg_id': {'$gt': 0}})
 
             if content_type == 'cartoons':
                 and_clauses.append({'$or': [
@@ -1534,7 +1685,7 @@ def get_miniapp_movies(page: int = 1, limit: int = 24, query: str = None,
                     {'director': {'$regex': escaped_q, '$options': 'i'}},
                     {'cast.name': {'$regex': escaped_q, '$options': 'i'}}
                 ]})
-            
+
             if genre and genre.strip() and genre.strip() != 'الكل':
                 escaped_g = re.escape(genre.strip())
                 and_clauses.append({'genres': {'$regex': escaped_g, '$options': 'i'}})
@@ -1546,7 +1697,6 @@ def get_miniapp_movies(page: int = 1, limit: int = 24, query: str = None,
                 and_clauses.append({'language': {'$regex': re.escape(language.strip()), '$options': 'i'}})
 
             mongo_filter = {'$and': and_clauses} if len(and_clauses) > 1 else (and_clauses[0] if and_clauses else {})
-            total = col.count_documents(mongo_filter)
 
             if sort == 'rating':
                 sort_spec = [('rating', -1), ('id', -1)]
@@ -1554,11 +1704,32 @@ def get_miniapp_movies(page: int = 1, limit: int = 24, query: str = None,
                 sort_spec = [('release_year', -1), ('id', -1)]
             elif sort == 'newest':
                 sort_spec = [('id', -1)]
-            else:  # 'featured' - balances quality, transfer status and variety
+            else:  # 'featured' - balances quality, poster availability and rating
                 sort_spec = [('is_transferred', -1), ('rating', -1), ('id', -1)]
 
-            docs = list(col.find(mongo_filter).sort(sort_spec).allow_disk_use(True).skip(offset).limit(limit))
-            items = [format_movie_for_api(d) for d in docs]
+            now_ts = time.time()
+            cached = _MOVIES_LIST_CACHE.get(('mongo', cache_key))
+            if cached and (now_ts - cached['ts']) < 60.0:
+                ordered_ids = cached['ids']
+            else:
+                light_proj = {
+                    '_id': 0, 'id': 1, 'is_series': 1, 'series_title': 1,
+                    'clean_title': 1, 'title': 1, 'tmdb_id': 1, 'release_year': 1,
+                    'rating': 1, 'quality': 1, 'file_size': 1, 'poster_url': 1,
+                }
+                raw_rows = list(col.find(mongo_filter, light_proj).sort(sort_spec).allow_disk_use(True))
+                deduped = _dedup_ranked_media_rows(raw_rows)
+                ordered_ids = [r['id'] for r in deduped if r.get('id') is not None]
+                _MOVIES_LIST_CACHE[('mongo', cache_key)] = {'ts': now_ts, 'ids': ordered_ids}
+
+            total = len(ordered_ids)
+            page_ids = ordered_ids[offset:offset + limit]
+            if page_ids:
+                docs_map = {d['id']: d for d in col.find({'id': {'$in': page_ids}}) if d.get('id') is not None}
+                docs = [docs_map[mid] for mid in page_ids if mid in docs_map]
+            else:
+                docs = []
+            items = [_finalize_collapsed_list_item(d) for d in docs]
             total_pages = max(1, (total + limit - 1) // limit) if total > 0 else 1
 
             return {
@@ -1578,12 +1749,11 @@ def get_miniapp_movies(page: int = 1, limit: int = 24, query: str = None,
     params = []
     if not include_unpublished:
         conditions.append("(status IS NULL OR status = 'published')")
+        conditions.append("is_transferred = 1 AND target_msg_id > 0")
     if content_type == 'cartoons':
         conditions.append("(is_cartoon = 1 OR genres LIKE '%رسوم متحركة%' OR genres LIKE '%أنمي%' OR clean_title LIKE '%كرتون%')")
     elif content_type == 'movies' or is_series == 0:
         conditions.append("is_series = 0")
-    elif content_type == 'series' or is_series == 1:
-        conditions.append("is_series = 1")
 
     if query and query.strip():
         q = f"%{query.strip()}%"
@@ -1617,23 +1787,20 @@ def get_miniapp_movies(page: int = 1, limit: int = 24, query: str = None,
         conn = get_connection()
         cursor = conn.cursor()
 
-        count_sql = f"SELECT COUNT(*) FROM media_items {where_clause}"
-        cursor.execute(count_sql, params)
-        total = cursor.fetchone()[0]
-
         select_sql = f"""
         SELECT id, title, clean_title, arabic_title, poster_url, backdrop_url, 
                description, release_year, rating, genres, quality, file_size, duration,
-               is_series, series_title, season_num, episode_num, is_transferred, target_msg_id,
+               is_series, series_title, season_num, episode_num, is_transferred, target_msg_id, tmdb_id,
                director, cast_json, english_description, channel_id, is_cartoon, status, age_rating, language
-        FROM media_items {where_clause} {order_clause} LIMIT ? OFFSET ?
+        FROM media_items {where_clause} {order_clause}
         """
-        query_params = params + [limit, offset]
-        cursor.execute(select_sql, query_params)
-        rows = [dict(r) for r in cursor.fetchall()]
+        cursor.execute(select_sql, params)
+        rows = _dedup_ranked_media_rows([dict(r) for r in cursor.fetchall()])
         conn.close()
 
-        items = [format_movie_for_api(r) for r in rows]
+        total = len(rows)
+        page_rows = rows[offset:offset + limit]
+        items = [_finalize_collapsed_list_item(r) for r in page_rows]
         total_pages = max(1, (total + limit - 1) // limit) if total > 0 else 1
 
         return {
@@ -1694,19 +1861,23 @@ def get_miniapp_series(page: int = 1, limit: int = 24, query: str = None,
     else:  # 'featured' - prioritize enriched series with posters & higher rating
         filtered.sort(key=lambda x: (x.get('has_poster') or 0, x.get('rating') or 0, x.get('episodes_count', 0), x.get('first_id', 0)), reverse=True)
 
-    # Batch-fetch representative metadata for current page
+    # Batch-fetch representative metadata for current page (covering merged title variants)
     total = len(filtered)
     offset = max(0, (page - 1) * limit)
     page_items = filtered[offset:offset + limit]
-    titles = [s.get('series_title') for s in page_items if s.get('series_title')]
+    titles = []
+    for s in page_items:
+        for t in (s.get('all_series_titles') or [s.get('series_title')]):
+            if t and t not in titles:
+                titles.append(t)
 
     rep_docs = {}
     mdb = get_mongo_db()
     if mdb is not None and titles:
         try:
             agg_docs = list(mdb['media_items'].aggregate([
-                {'$match': {'is_series': 1, 'series_title': {'$in': titles}}},
-                {'$sort': {'tmdb_id': -1, 'poster_url': -1, 'id': 1}},
+                {'$match': {'is_series': 1, 'series_title': {'$in': titles}, 'target_msg_id': {'$gt': 0}}},
+                {'$sort': {'poster_url': -1, 'rating': -1, 'id': 1}},
                 {'$group': {
                     '_id': '$series_title',
                     'doc': {'$first': {
@@ -1734,10 +1905,10 @@ def get_miniapp_series(page: int = 1, limit: int = 24, query: str = None,
             placeholders = ",".join("?" for _ in titles)
             cursor.execute(f"""
                 SELECT id, series_title, arabic_title, poster_url, backdrop_url, rating, description,
-                       english_description, director, cast_json, release_year,
+                       english_description, director, cast_json, release_year, tmdb_id,
                        is_cartoon, channel_id, genres, status, age_rating, language
                 FROM media_items
-                WHERE is_series = 1 AND series_title IN ({placeholders})
+                WHERE is_series = 1 AND target_msg_id > 0 AND series_title IN ({placeholders})
                   AND (status IS NULL OR status = 'published')
                 ORDER BY (CASE WHEN poster_url IS NOT NULL AND poster_url != '' THEN 0 ELSE 1 END), id ASC
             """, titles)
@@ -1754,7 +1925,10 @@ def get_miniapp_series(page: int = 1, limit: int = 24, query: str = None,
     for s in page_items:
         st = s.get('series_title')
         display_st = clean_series_name(st) or st
-        first_doc = rep_docs.get(st, {})
+        cand_titles = s.get('all_series_titles') or [st]
+        first_doc = next((rep_docs[t] for t in cand_titles if t in rep_docs and rep_docs[t].get('poster_url')), None)
+        if not first_doc:
+            first_doc = next((rep_docs[t] for t in cand_titles if t in rep_docs), {})
         first_id = first_doc.get('id') or s.get('first_id', 0)
         g_raw = first_doc.get('genres') or ''
         genres = [g.strip() for g in g_raw.split(',') if g.strip()] if isinstance(g_raw, str) else (g_raw or [])
@@ -1771,6 +1945,7 @@ def get_miniapp_series(page: int = 1, limit: int = 24, query: str = None,
             "clean_title": display_st,
             "arabic_title": (first_doc.get('arabic_title') or "").strip(),
             "series_title": display_st,
+            "tmdb_id": first_doc.get('tmdb_id') or s.get('tmdb_id'),
             "poster_url": first_doc.get('poster_url') or "",
             "backdrop_url": first_doc.get('backdrop_url') or "",
             "description": desc,
@@ -1808,126 +1983,265 @@ def get_miniapp_series(page: int = 1, limit: int = 24, query: str = None,
         "has_more": page < total_pages
     }
 
+def _dedup_episode_docs(docs: list, st_fallback: str) -> list:
+    by_ep = {}
+    for d in docs:
+        s_num = int(d.get('season_num') or 1)
+        e_num = int(d.get('episode_num') or 1)
+        key = (s_num, e_num)
+        pref = (
+            1 if (d.get('target_msg_id') or 0) > 0 else 0,
+            _quality_rank(d.get('quality')),
+            int(d.get('file_size') or 0),
+            int(d.get('id') or 0),
+        )
+        if key not in by_ep or pref > by_ep[key][0]:
+            by_ep[key] = (pref, d)
+
+    episodes = []
+    for key in sorted(by_ep.keys()):
+        d = by_ep[key][1]
+        s_num, e_num = key
+        ep_st = clean_series_name(d.get('series_title') or st_fallback) or st_fallback
+        ep_t = clean_display_title(d.get('clean_title') or "") or f"الموسم {s_num} - الحلقة {e_num}"
+        episodes.append({
+            "id": d.get('id'),
+            "series_title": ep_st,
+            "season_num": s_num,
+            "episode_num": e_num,
+            "title": ep_t,
+            "quality": d.get('quality') or "1080p",
+            "file_size": d.get('file_size', 0),
+            "duration": d.get('duration', 0),
+            "stream_url": f"/api/stream/{d.get('id')}"
+        })
+    return episodes
+
+
 def get_series_episodes(series_title_or_id):
     """
-    Returns all episodes of a series grouped by season, with stream links.
+    Returns deduplicated episodes of a series grouped by season across merged title aliases, with stream links.
     """
     mdb = get_mongo_db()
     st = None
+    item_tmdb = None
     if isinstance(series_title_or_id, int) or (isinstance(series_title_or_id, str) and series_title_or_id.isdigit()):
         item = get_movie_by_id(int(series_title_or_id))
         if item:
             st = item.get('series_title') or item.get('title')
+            item_tmdb = item.get('tmdb_id')
     else:
         st = series_title_or_id
 
     if not st:
         return []
 
-    episodes = []
+    candidate_titles = [st]
+    try:
+        refresh_catalog_cache()
+        st_base = _base_dedup_title(clean_series_name(st) or st)
+        for s in _CATALOG_CACHE.get('series', []):
+            aliases = s.get('all_series_titles') or [s.get('series_title')]
+            if (
+                (item_tmdb and s.get('tmdb_id') and int(s['tmdb_id']) == int(item_tmdb))
+                or st in aliases
+                or _base_dedup_title(clean_series_name(s.get('series_title') or '')) == st_base
+            ):
+                for a in aliases:
+                    if a and a not in candidate_titles:
+                        candidate_titles.append(a)
+    except Exception:
+        pass
+
     if mdb is not None:
         try:
             col = mdb['media_items']
+            proj = {
+                'id': 1, 'series_title': 1, 'season_num': 1, 'episode_num': 1,
+                'clean_title': 1, 'quality': 1, 'file_size': 1, 'duration': 1, 'target_msg_id': 1
+            }
             docs = list(col.find(
-                {'is_series': 1, 'series_title': st},
-                {'id': 1, 'series_title': 1, 'season_num': 1, 'episode_num': 1, 'clean_title': 1, 
-                 'quality': 1, 'file_size': 1, 'duration': 1, 'target_msg_id': 1}
+                {'is_series': 1, 'series_title': {'$in': candidate_titles}, 'target_msg_id': {'$gt': 0}},
+                proj
             ).sort([('season_num', 1), ('episode_num', 1)]))
-            for d in docs:
-                ep_st = clean_series_name(d.get('series_title') or st) or st
-                s_num = d.get('season_num', 1)
-                e_num = d.get('episode_num', 1)
-                ep_t = clean_display_title(d.get('clean_title') or "") or f"الموسم {s_num} - الحلقة {e_num}"
-                episodes.append({
-                    "id": d.get('id'),
-                    "series_title": ep_st,
-                    "season_num": s_num,
-                    "episode_num": e_num,
-                    "title": ep_t,
-                    "quality": d.get('quality') or "1080p",
-                    "file_size": d.get('file_size', 0),
-                    "duration": d.get('duration', 0),
-                    "stream_url": f"/api/stream/{d.get('id')}"
-                })
-            return episodes
+            if not docs:
+                docs = list(col.find(
+                    {'is_series': 1, 'series_title': {'$in': candidate_titles}},
+                    proj
+                ).sort([('season_num', 1), ('episode_num', 1)]))
+            return _dedup_episode_docs(docs, st)
         except Exception as e:
             print(f"MongoDB get_series_episodes error: {e}")
 
     try:
         conn = get_connection()
         cursor = conn.cursor()
-        cursor.execute("""
+        placeholders = ",".join("?" for _ in candidate_titles)
+        cursor.execute(f"""
         SELECT id, series_title, season_num, episode_num, clean_title, quality, file_size, duration, target_msg_id
         FROM media_items
-        WHERE is_series = 1 AND series_title = ?
+        WHERE is_series = 1 AND target_msg_id > 0 AND series_title IN ({placeholders})
         ORDER BY season_num ASC, episode_num ASC
-        """, (st,))
+        """, candidate_titles)
         rows = [dict(r) for r in cursor.fetchall()]
+        if not rows:
+            cursor.execute(f"""
+            SELECT id, series_title, season_num, episode_num, clean_title, quality, file_size, duration, target_msg_id
+            FROM media_items
+            WHERE is_series = 1 AND series_title IN ({placeholders})
+            ORDER BY season_num ASC, episode_num ASC
+            """, candidate_titles)
+            rows = [dict(r) for r in cursor.fetchall()]
         conn.close()
-        for r in rows:
-            ep_st = clean_series_name(r.get('series_title') or st) or st
-            s_num = r.get('season_num', 1)
-            e_num = r.get('episode_num', 1)
-            ep_t = clean_display_title(r.get('clean_title') or "") or f"الموسم {s_num} - الحلقة {e_num}"
-            episodes.append({
-                "id": r.get('id'),
-                "series_title": ep_st,
-                "season_num": s_num,
-                "episode_num": e_num,
-                "title": ep_t,
-                "quality": r.get('quality') or "1080p",
-                "file_size": r.get('file_size', 0),
-                "duration": r.get('duration', 0),
-                "stream_url": f"/api/stream/{r.get('id')}"
-            })
+        return _dedup_episode_docs(rows, st)
     except Exception:
-        pass
+        return []
 
-    return episodes
+def _format_variant_entry(row: dict) -> dict:
+    f_size = row.get('file_size') or 0
+    if f_size > 1024 * 1024 * 1024:
+        size_str = f"{f_size / (1024 * 1024 * 1024):.1f} GB"
+    elif f_size > 0:
+        size_str = f"{f_size / (1024 * 1024):.0f} MB"
+    else:
+        size_str = "HD"
+    dur_sec = row.get('duration') or 0
+    if dur_sec > 0:
+        hrs = int(dur_sec // 3600)
+        mins = int((dur_sec % 3600) // 60)
+        dur_str = f"{hrs}h {mins}m" if hrs > 0 else f"{mins}m"
+    else:
+        dur_str = None
+    return {
+        "id": row.get('id'),
+        "quality": row.get('quality') or "HD",
+        "file_size": f_size,
+        "size_str": size_str,
+        "duration_str": dur_str,
+    }
 
-def get_movie_by_id(item_id: int):
+
+def get_movie_variants(movie_doc: dict) -> list:
+    """Returns distinct quality/file-size variants for a movie so details UI can offer a quality selector."""
+    if not movie_doc or int(movie_doc.get('is_series') or 0) == 1:
+        return []
+
+    tid = movie_doc.get('tmdb_id')
+    base = _base_dedup_title(movie_doc.get('clean_title') or movie_doc.get('title') or '')
+    part = extract_movie_part(movie_doc.get('clean_title') or movie_doc.get('title') or '')
+    yr = int(movie_doc.get('release_year') or 0) if movie_doc.get('release_year') else 0
+
+    candidates = []
+    mdb = get_mongo_db()
+    if mdb is not None:
+        try:
+            col = mdb['media_items']
+            proj = {'_id': 0, 'id': 1, 'clean_title': 1, 'title': 1, 'release_year': 1, 'tmdb_id': 1, 'quality': 1, 'file_size': 1, 'duration': 1, 'target_msg_id': 1}
+            if tid:
+                candidates = list(col.find({'is_series': 0, 'tmdb_id': int(tid), 'target_msg_id': {'$gt': 0}}, proj))
+            if not candidates and base:
+                # Use cached catalog movies for fast alias/year matching across copies without full collection scan
+                refresh_catalog_cache()
+                cand_ids = [
+                    m['id'] for m in _CATALOG_CACHE.get('movies', [])
+                    if _canonical_work_key({**m, 'is_series': 0}) == ('M_t', base, part, yr)
+                ]
+                if cand_ids:
+                    candidates = list(col.find({'id': {'$in': cand_ids}}, proj))
+        except Exception:
+            candidates = []
+    else:
+        try:
+            conn = get_connection()
+            cursor = conn.cursor()
+            if tid:
+                cursor.execute("""
+                    SELECT id, clean_title, title, release_year, tmdb_id, quality, file_size, duration, target_msg_id
+                    FROM media_items
+                    WHERE is_series = 0 AND tmdb_id = ? AND target_msg_id > 0
+                """, (int(tid),))
+                candidates = [dict(r) for r in cursor.fetchall()]
+            elif base:
+                sql = "SELECT id, clean_title, title, release_year, tmdb_id, quality, file_size, duration, target_msg_id FROM media_items WHERE is_series = 0 AND target_msg_id > 0"
+                params = []
+                if yr:
+                    sql += " AND release_year = ?"
+                    params.append(yr)
+                cursor.execute(sql, params)
+                candidates = [
+                    dict(r) for r in cursor.fetchall()
+                    if _canonical_work_key({**dict(r), 'is_series': 0}) == ('M_t', base, part, yr)
+                ]
+            conn.close()
+        except Exception:
+            candidates = []
+
+    if not any(c.get('id') == movie_doc.get('id') for c in candidates):
+        candidates.append(movie_doc)
+
+    # Deduplicate identical quality slots (keep largest file_size / matching current id)
+    best_by_q = {}
+    for c in candidates:
+        q_norm = str(c.get('quality') or 'HD').strip().upper()
+        cur_id = int(c.get('id') or 0)
+        pref = (
+            1 if cur_id == int(movie_doc.get('id') or 0) else 0,
+            int(c.get('file_size') or 0),
+            cur_id,
+        )
+        if q_norm not in best_by_q or pref > best_by_q[q_norm][0]:
+            best_by_q[q_norm] = (pref, c)
+
+    ranked = sorted(
+        [v[1] for v in best_by_q.values()],
+        key=lambda x: (_quality_rank(x.get('quality')), int(x.get('file_size') or 0), int(x.get('id') or 0)),
+        reverse=True,
+    )
+    return [_format_variant_entry(c) for c in ranked]
+
+
+def get_movie_by_id(item_id: int, include_variants: bool = False):
+    doc = None
     mdb = get_mongo_db()
     if mdb is not None:
         try:
             doc = mdb['media_items'].find_one({'id': item_id})
-            if doc:
-                return format_movie_for_api(doc)
         except Exception:
-            pass
+            doc = None
 
-    try:
-        conn = get_connection()
-        cursor = conn.cursor()
-        cursor.execute("""
-        SELECT id, title, clean_title, arabic_title, poster_url, backdrop_url, 
-               description, release_year, rating, genres, quality, file_size, duration,
-               is_series, series_title, season_num, episode_num, is_transferred, target_msg_id,
-               director, cast_json, english_description, channel_id, is_cartoon, status, age_rating, language
-        FROM media_items WHERE id = ?
-        """, (item_id,))
-        row = cursor.fetchone()
-        conn.close()
-        if row:
-            return format_movie_for_api(dict(row))
-    except Exception:
-        pass
-    return None
+    if doc is None:
+        try:
+            conn = get_connection()
+            cursor = conn.cursor()
+            cursor.execute("""
+            SELECT id, title, clean_title, arabic_title, poster_url, backdrop_url, 
+                   description, release_year, rating, genres, quality, file_size, duration,
+                   is_series, series_title, season_num, episode_num, is_transferred, target_msg_id, tmdb_id,
+                   director, cast_json, english_description, channel_id, is_cartoon, status, age_rating, language
+            FROM media_items WHERE id = ?
+            """, (item_id,))
+            row = cursor.fetchone()
+            conn.close()
+            if row:
+                doc = dict(row)
+        except Exception:
+            doc = None
+
+    if not doc:
+        return None
+    formatted = format_movie_for_api(doc)
+    if include_variants:
+        formatted['variants'] = get_movie_variants(doc)
+    return formatted
 
 def _dedup_featured_docs(docs: list, limit: int) -> list:
     picked = []
-    seen_tmdb = set()
-    seen_titles = set()
+    seen_keys = set()
     for d in docs:
-        tid = d.get('tmdb_id')
-        if tid and tid in seen_tmdb:
+        wkey = _canonical_work_key(d)
+        if wkey in seen_keys:
             continue
-        norm_t = normalize_arabic(clean_text(d.get('clean_title') or d.get('title') or ''))
-        if norm_t and norm_t in seen_titles:
-            continue
-        if tid:
-            seen_tmdb.add(tid)
-        if norm_t:
-            seen_titles.add(norm_t)
+        seen_keys.add(wkey)
         picked.append(d)
         if len(picked) >= limit:
             break
@@ -1936,7 +2250,7 @@ def _dedup_featured_docs(docs: list, limit: int) -> list:
 
 def get_featured_movies(limit: int = 6) -> list:
     """
-    Fetches the highest rated unique published movies with real TMDB poster & backdrop for the top carousel.
+    Fetches the highest rated unique published & transferred movies with real TMDB poster & backdrop for the top carousel.
     """
     now = time.time()
     if _FEATURED_CACHE["data"] is not None and (now - _FEATURED_CACHE["ts"]) < 60.0 and len(_FEATURED_CACHE["data"]) >= limit:
@@ -1946,9 +2260,11 @@ def get_featured_movies(limit: int = 6) -> list:
     if mdb is not None:
         try:
             col = mdb['media_items']
-            fetch_n = max(limit * 6, 36)
+            fetch_n = max(limit * 8, 48)
             docs = list(col.find({
                 'status': 'published',
+                'is_transferred': 1,
+                'target_msg_id': {'$gt': 0},
                 'is_series': 0,
                 'vote_count': {'$gte': 200},
                 'backdrop_url': {'$nin': [None, '']},
@@ -1962,6 +2278,8 @@ def get_featured_movies(limit: int = 6) -> list:
                 existing_ids = [d.get('id') for d in picked]
                 extra = list(col.find({
                     'status': 'published',
+                    'is_transferred': 1,
+                    'target_msg_id': {'$gt': 0},
                     'is_series': 0,
                     'id': {'$nin': existing_ids},
                     'poster_url': {'$nin': [None, '']},
@@ -1972,10 +2290,12 @@ def get_featured_movies(limit: int = 6) -> list:
                 existing_ids = [d.get('id') for d in picked]
                 extra2 = list(col.find({
                     'status': 'published',
+                    'is_transferred': 1,
+                    'target_msg_id': {'$gt': 0},
                     'is_series': 0,
                     'id': {'$nin': existing_ids},
-                }).sort([('id', -1)]).limit(limit - len(picked)))
-                picked.extend(extra2)
+                }).sort([('id', -1)]).limit(fetch_n))
+                picked = _dedup_featured_docs(picked + extra2, limit)
 
             res = [format_movie_for_api(d) for d in picked[:limit]]
             with _STATS_LOCK:
@@ -1989,14 +2309,14 @@ def get_featured_movies(limit: int = 6) -> list:
     try:
         conn = get_connection()
         cursor = conn.cursor()
-        fetch_n = max(limit * 5, 30)
+        fetch_n = max(limit * 8, 48)
         cursor.execute("""
         SELECT id, title, clean_title, arabic_title, poster_url, backdrop_url, 
                description, release_year, rating, genres, quality, file_size, duration,
                is_series, series_title, is_transferred, target_msg_id, tmdb_id,
                director, cast_json, english_description, channel_id, is_cartoon, status, age_rating, language
         FROM media_items 
-        WHERE is_series = 0 AND (status IS NULL OR status = 'published')
+        WHERE is_series = 0 AND is_transferred = 1 AND target_msg_id > 0 AND (status IS NULL OR status = 'published')
           AND poster_url IS NOT NULL AND poster_url != ''
           AND backdrop_url IS NOT NULL AND backdrop_url != ''
         ORDER BY (CASE WHEN vote_count >= 200 THEN 1 ELSE 0 END) DESC, rating DESC, vote_count DESC, id DESC
@@ -2012,7 +2332,7 @@ def get_featured_movies(limit: int = 6) -> list:
                    is_series, series_title, is_transferred, target_msg_id, tmdb_id,
                    director, cast_json, english_description, channel_id, is_cartoon, status, age_rating, language
             FROM media_items 
-            WHERE is_series = 0 AND (status IS NULL OR status = 'published')
+            WHERE is_series = 0 AND is_transferred = 1 AND target_msg_id > 0 AND (status IS NULL OR status = 'published')
             ORDER BY (CASE WHEN poster_url IS NOT NULL AND poster_url != '' THEN 1 ELSE 0 END) DESC, rating DESC, id DESC LIMIT ?
             """, (fetch_n,))
             cand_rows = [dict(r) for r in cursor.fetchall() if r['id'] not in existing_ids]
@@ -2090,13 +2410,15 @@ def get_available_genres() -> list:
     return get_genres_summary()
 
 def get_similar_media(item_id: int, limit: int = 8) -> list:
-    """Returns similar published media items matching primary genres and type."""
+    """Returns similar published & deduplicated media items matching primary genres and type."""
     base = get_movie_by_id(item_id)
     if not base:
         return []
     genres = base.get('genres') or []
     is_series = base.get('is_series', 0)
     first_genre = genres[0] if genres else None
+    base_key = _canonical_work_key(base)
+    fetch_lim = max(limit * 6, 32)
 
     mdb = get_mongo_db()
     if mdb is not None:
@@ -2104,12 +2426,17 @@ def get_similar_media(item_id: int, limit: int = 8) -> list:
             q = {
                 'id': {'$ne': int(item_id)},
                 'is_series': is_series,
+                'is_transferred': 1,
+                'target_msg_id': {'$gt': 0},
                 '$or': [{'status': {'$exists': False}}, {'status': None}, {'status': 'published'}],
             }
+            if base.get('tmdb_id'):
+                q['tmdb_id'] = {'$ne': int(base['tmdb_id'])}
             if first_genre:
                 q['genres'] = {'$regex': re.escape(first_genre), '$options': 'i'}
-            docs = list(mdb['media_items'].find(q).sort([('rating', -1), ('id', -1)]).limit(limit))
-            return [format_movie_for_api(d) for d in docs]
+            docs = list(mdb['media_items'].find(q).sort([('rating', -1), ('id', -1)]).limit(fetch_lim))
+            deduped = [d for d in _dedup_ranked_media_rows(docs) if _canonical_work_key(d) != base_key][:limit]
+            return [_finalize_collapsed_list_item(d) for d in deduped]
         except Exception:
             pass
 
@@ -2120,27 +2447,28 @@ def get_similar_media(item_id: int, limit: int = 8) -> list:
             cursor.execute("""
                 SELECT id, title, clean_title, arabic_title, poster_url, backdrop_url,
                        description, release_year, rating, genres, quality, file_size, duration,
-                       is_series, series_title, is_transferred, target_msg_id,
+                       is_series, series_title, is_transferred, target_msg_id, tmdb_id,
                        director, cast_json, english_description, channel_id, is_cartoon, status, age_rating, language
                 FROM media_items
-                WHERE id != ? AND is_series = ? AND genres LIKE ?
+                WHERE id != ? AND is_series = ? AND is_transferred = 1 AND target_msg_id > 0 AND genres LIKE ?
                   AND (status IS NULL OR status = 'published')
                 ORDER BY (CASE WHEN rating IS NOT NULL THEN rating ELSE 0 END) DESC, id DESC
                 LIMIT ?
-            """, (int(item_id), is_series, f"%{first_genre}%", limit))
+            """, (int(item_id), is_series, f"%{first_genre}%", fetch_lim))
         else:
             cursor.execute("""
                 SELECT id, title, clean_title, arabic_title, poster_url, backdrop_url,
                        description, release_year, rating, genres, quality, file_size, duration,
-                       is_series, series_title, is_transferred, target_msg_id,
+                       is_series, series_title, is_transferred, target_msg_id, tmdb_id,
                        director, cast_json, english_description, channel_id, is_cartoon, status, age_rating, language
                 FROM media_items
-                WHERE id != ? AND is_series = ? AND (status IS NULL OR status = 'published')
+                WHERE id != ? AND is_series = ? AND is_transferred = 1 AND target_msg_id > 0 AND (status IS NULL OR status = 'published')
                 ORDER BY id DESC LIMIT ?
-            """, (int(item_id), is_series, limit))
+            """, (int(item_id), is_series, fetch_lim))
         rows = [dict(r) for r in cursor.fetchall()]
         conn.close()
-        return [format_movie_for_api(r) for r in rows]
+        deduped = [r for r in _dedup_ranked_media_rows(rows) if _canonical_work_key(r) != base_key][:limit]
+        return [_finalize_collapsed_list_item(r) for r in deduped]
     except Exception:
         return []
 

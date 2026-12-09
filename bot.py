@@ -154,9 +154,6 @@ def get_channel_peers_for_item(item):
 
     return peers
 
-COVER_IMAGE_PATH = os.path.join(os.path.dirname(__file__), "custom_cover.jpg")
-THUMB_IMAGE_PATH = os.path.join(os.path.dirname(__file__), "custom_thumb_320.jpg")
-
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 # TELETHON CLOUD RESILIENCE & MTPROTO AUTO-TIME SYNC PATCH
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━

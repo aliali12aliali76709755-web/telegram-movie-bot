@@ -695,6 +695,8 @@ class HealthHandler(BaseHTTPRequestHandler):
         if ext not in (".css", ".js", ".svg", ".png", ".jpg", ".jpeg", ".webp", ".woff2"):
             self.send_error_json(403, "FORBIDDEN", "نوع ملف غير مدعوم")
             return
+        if clean_rel == "bot-avatar.jpg":
+            clean_rel = "bot-logo.jpg"
         target_path = os.path.realpath(os.path.join(WEBAPP_DIR, clean_rel))
         if not target_path.startswith(WEBAPP_DIR + os.sep) or not os.path.isfile(target_path):
             self.send_error_json(404, "NOT_FOUND", "الملف غير موجود")
@@ -749,7 +751,10 @@ class HealthHandler(BaseHTTPRequestHandler):
                 self.send_error_json(404, "TEMPLATE_NOT_FOUND", "واجهة التطبيق غير موجودة")
             return
 
-        # 1.2 Static Mini App Assets (/static/app.js, /static/styles.css)
+        # 1.2 Static Mini App Assets (/static/app.js, /static/styles.css, /favicon.ico)
+        if path == "/favicon.ico":
+            self._serve_static_asset("bot-avatar.jpg")
+            return
         if path.startswith("/static/"):
             self._serve_static_asset(path[len("/static/"):])
             return
@@ -917,7 +922,7 @@ class HealthHandler(BaseHTTPRequestHandler):
                 self.send_error_json(400, "INVALID_MEDIA_ID", "معرّف العمل غير صالح")
                 return
             import database, repository
-            item = database.get_movie_by_id(int(m_id_str))
+            item = database.get_movie_by_id(int(m_id_str), include_variants=True)
             if not item:
                 self.send_error_json(404, "NOT_FOUND", "العمل غير موجود")
                 return

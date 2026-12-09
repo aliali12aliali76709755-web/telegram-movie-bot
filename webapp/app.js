@@ -51,7 +51,26 @@
     s = s.replace(/\b(?:FaselHD|MyCima|WeCima|EgyBest|ArabSeed|Akwam|Cima4u|CimaNow|Shahed4u)\b/gi, " ");
     s = s.replace(/^(?:مشاهدة|تحميل|فيلم|فلم|مسلسل)\s*[:\-–|]\s*/i, "");
     s = s.replace(/\s*\|\s*(?:فاصل\s*إعلاني|ويسيما|ماي\s*سيما|عرب\s*سيد|ايجي\s*بست|حصريا).*$/i, "");
-    return s.replace(/\s+/g, " ").trim();
+    s = s.replace(/\s+/g, " ").trim();
+    s = s.replace(/\((\d{4})$/, "($1)");
+    return s;
+  }
+
+  function dedupeMediaList(items) {
+    if (!Array.isArray(items)) return [];
+    const out = [];
+    const seen = new Set();
+    for (const m of items) {
+      if (!m) continue;
+      const isSer = Number(m.is_series) === 1;
+      const key = m.tmdb_id
+        ? `${isSer ? "S" : "M"}:${m.tmdb_id}`
+        : `${isSer ? "S" : "M"}:${cleanDisplayTitle(m.series_title || m.title || "").replace(/\(\d{4}\)?/g, "").toLowerCase().trim()}:${m.release_year || ""}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(m);
+    }
+    return out;
   }
 
   function cleanDisplayDescription(str) {
@@ -329,7 +348,7 @@
       .then((newRes) => {
         if (newRes.ok) {
           const el = document.getElementById("homeNewestRow");
-          if (el) el.innerHTML = (newRes.data.items || []).map((m) => buildMediaCardHtml(m, true)).join("");
+          if (el) el.innerHTML = dedupeMediaList(newRes.data.items || []).map((m) => buildMediaCardHtml(m, true)).join("");
           refreshIcons();
         }
       })
@@ -339,7 +358,7 @@
       .then((movRes) => {
         if (movRes.ok) {
           const el = document.getElementById("homeMoviesRow");
-          if (el) el.innerHTML = (movRes.data.items || []).map((m) => buildMediaCardHtml(m, true)).join("");
+          if (el) el.innerHTML = dedupeMediaList(movRes.data.items || []).map((m) => buildMediaCardHtml(m, true)).join("");
           refreshIcons();
         }
       })
@@ -349,7 +368,7 @@
       .then((serRes) => {
         if (serRes.ok) {
           const el = document.getElementById("homeSeriesRow");
-          if (el) el.innerHTML = (serRes.data.items || []).map((m) => buildMediaCardHtml(m, true)).join("");
+          if (el) el.innerHTML = dedupeMediaList(serRes.data.items || []).map((m) => buildMediaCardHtml(m, true)).join("");
           refreshIcons();
         }
       })
@@ -512,7 +531,7 @@
       if (mySeq !== state.explore.reqSeq) return;
       if (res.ok && res.data.status === "success") {
         const newItems = res.data.items || [];
-        state.explore.items = reset ? newItems : state.explore.items.concat(newItems);
+        state.explore.items = dedupeMediaList(reset ? newItems : state.explore.items.concat(newItems));
         state.explore.total = res.data.total || 0;
         state.explore.hasMore = Boolean(res.data.has_more);
         state.explore.page += 1;
@@ -627,6 +646,46 @@
     const genresEl = document.getElementById("modalGenresList");
     const genresArr = Array.isArray(m.genres) ? m.genres : [];
     genresEl.innerHTML = genresArr.map((g) => `<span class="rounded-lg bg-white/5 border border-white/10 px-2.5 py-1 text-[11px] text-zinc-300">${escapeHtml(g)}</span>`).join("");
+
+    // Render available quality variants for movies with multiple uploaded qualities
+    const variantsSec = document.getElementById("modalVariantsSection");
+    const variantsListEl = document.getElementById("modalVariantsList");
+    const variants = !isSeries && Array.isArray(m.variants) ? m.variants : [];
+    if (variantsSec && variantsListEl) {
+      if (variants.length > 1) {
+        variantsSec.classList.remove("hidden");
+        const renderVariantPills = (activeId) => {
+          variantsListEl.innerHTML = variants.map((v) => {
+            const isSel = Number(v.id) === Number(activeId);
+            const cls = isSel
+              ? "variant-pill rounded-lg border border-crimson bg-crimson/20 px-3 py-1.5 text-xs font-extrabold text-white transition"
+              : "variant-pill rounded-lg border border-white/10 bg-elevated px-3 py-1.5 text-xs font-bold text-zinc-300 hover:border-white/30 transition";
+            return `<button type="button" class="${cls}" data-variant-id="${v.id}"><span class="ltr-num">${escapeHtml(v.quality || "HD")}</span> <span class="text-[10px] text-zinc-400 ltr-num">(${escapeHtml(v.size_str || "HD")})</span></button>`;
+          }).join("");
+          variantsListEl.querySelectorAll(".variant-pill").forEach((btn) => {
+            btn.addEventListener("click", () => {
+              const chosen = variants.find((v) => Number(v.id) === Number(btn.dataset.variantId));
+              if (!chosen || !state.currentModalItem) return;
+              state.currentModalItem.id = chosen.id;
+              state.currentModalItem.quality = chosen.quality || "HD";
+              state.currentModalItem.size_str = chosen.size_str || "HD";
+              document.getElementById("modalQualityBadge").textContent = chosen.quality || "HD";
+              document.getElementById("modalSize").textContent = chosen.size_str || chosen.quality || "HD";
+              if (chosen.duration_str) {
+                document.getElementById("modalDuration").textContent = chosen.duration_str;
+              }
+              const dlBtnEl = document.getElementById("modalDownloadBtn");
+              if (dlBtnEl) delete dlBtnEl.dataset.downloadUrl;
+              renderVariantPills(chosen.id);
+            });
+          });
+        };
+        renderVariantPills(m.id);
+      } else {
+        variantsSec.classList.add("hidden");
+        variantsListEl.innerHTML = "";
+      }
+    }
 
     const descEl = document.getElementById("modalDescription");
     const descSection = document.getElementById("modalDescSection");

@@ -90,7 +90,7 @@ _AR_NOISE_WORDS_RE = re.compile(
 )
 
 _LEADING_LABEL_RE = re.compile(
-    r'^(?:فيلم|فلم|مسلسل|سلسلة|انمي|أنمي|كرتون|مشاهدة|تحميل)\s*(?:كوري|تركي|أجنبي|اجنبي|عربي|هندي|كرتون|أنمي|انمي)?\s*[:\-–—]?\s*',
+    r'^(?:فيلم|فلم|مسلسل|سلسلة|انمي|أنمي|كرتون|مشاهدة|تحميل|watch|stream|download)\s*(?:كوري|تركي|أجنبي|اجنبي|عربي|هندي|كرتون|أنمي|انمي)?\s*[:\-–—]?\s*',
     re.I,
 )
 
@@ -258,8 +258,20 @@ def clean_display_title(raw_title: str) -> str:
             break
         text = stripped
     text = re.sub(r'\s*\|\|\s*', ' ', text)
-    text = re.sub(r'["“”]+', ' ', text)
+    text = re.sub(r'["“”#]+', ' ', text)
+    text = re.sub(r'\(\s*\)', ' ', text)
+    text = re.sub(r'^\s*\(([^()]+)\)\s*(?=(?:19\d\d|20[0-3]\d)?\s*$)', r'\1 ', text)
     text = re.sub(r'\s+', ' ', text).strip(' -|:.,')
+    text = re.sub(r'\((\d{4})$', r'(\1)', text)
+    if text.count('(') > text.count(')'):
+        text = text.replace('(', ' ')
+    if text.count(')') > text.count('('):
+        text = text.replace(')', ' ')
+    if text.count('[') != text.count(']'):
+        text = text.replace('[', ' ').replace(']', ' ')
+    text = re.sub(r'\s+', ' ', text).strip(' -|:.,')
+    # Strip trailing empty parens left after year/tag removal
+    text = re.sub(r'\(\s*\)\s*$', '', text).strip()
     # Reject purely numeric/year artifacts (e.g. "فيلم كامل مترجم 2015" -> "2015"), while keeping real year-titled films
     if (
         re.fullmatch(r'(?:19\d\d|20\d\d)', text)
@@ -737,7 +749,28 @@ def fetch_from_tmdb(
         expected_year=extracted_year,
         is_cartoon=cartoon_hint,
         fallback_match=best_match,
+        expected_title=query_title,
     )
+
+
+def verify_tmdb_title_match(raw_title: str, tmdb_doc: dict, is_series: bool = False) -> bool:
+    """Ensures a TMDB payload actually matches the catalog item title rather than a random year collision."""
+    if not raw_title or not tmdb_doc:
+        return False
+    display_clean = clean_display_title(raw_title)
+    if not display_clean or 'بدون عنوان' in display_clean:
+        return False
+    variants = generate_candidate_queries(raw_title)
+    if not variants:
+        return False
+    cand_doc = {
+        'title': tmdb_doc.get('title') or tmdb_doc.get('arabic_title') or '',
+        'original_title': tmdb_doc.get('original_title') or tmdb_doc.get('clean_title') or '',
+        'name': tmdb_doc.get('name') or tmdb_doc.get('arabic_title') or '',
+        'original_name': tmdb_doc.get('original_name') or tmdb_doc.get('clean_title') or '',
+    }
+    sim = _title_similarity(variants, cand_doc, is_series=is_series)
+    return sim >= 0.45
 
 
 def fetch_tmdb_by_id(
@@ -746,6 +779,7 @@ def fetch_tmdb_by_id(
     expected_year: int = None,
     is_cartoon: bool = False,
     fallback_match: dict = None,
+    expected_title: str = None,
 ):
     """Fetches full Arabic/English TMDB metadata and cast profile photos for a known tmdb_id."""
     if not tmdb_id or not get_tmdb_key():
@@ -775,6 +809,13 @@ def fetch_tmdb_by_id(
 
     if not details and not en_details:
         return None
+
+    if expected_title:
+        probe_doc = en_details or details
+        if not verify_tmdb_title_match(expected_title, probe_doc, is_series=is_series):
+            # Also allow Arabic title comparison when details has Arabic title
+            if not (details and verify_tmdb_title_match(expected_title, details, is_series=is_series)):
+                return None
 
     title_key = 'name' if is_series else 'title'
     orig_key = 'original_name' if is_series else 'original_title'
@@ -842,8 +883,8 @@ def fetch_tmdb_by_id(
         "cast": cast_list,
         "language": orig_lang,
     }
-    if 16 in genre_ids_all or is_cartoon:
-        res_dict["is_cartoon"] = 1
+    title_cartoon_hint = bool(expected_title and re.search(r'(?:كرتون|أنمي|انمي|animation|anime)', expected_title, re.I))
+    res_dict["is_cartoon"] = 1 if (16 in genre_ids_all or title_cartoon_hint) else 0
     return res_dict
 
 
