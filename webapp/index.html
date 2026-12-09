@@ -448,7 +448,7 @@
 
   <!-- MOVIE / SERIES DETAIL MODAL & VIDEO PLAYER -->
   <div id="movieModal" class="fixed inset-0 z-50 hidden items-end sm:items-center justify-center p-0 sm:p-4">
-    <div id="modalBackdropClose" class="fixed inset-0 bg-black/85 backdrop-blur-md"></div>
+    <div id="modalBackdropClose" class="fixed inset-0 bg-black/85"></div>
     <div class="modal-panel relative z-10 w-full max-w-3xl max-h-[92vh] overflow-y-auto rounded-t-2xl sm:rounded-2xl border border-white/15 bg-surface shadow-2xl">
       <!-- Top Controls -->
       <div class="sticky top-0 z-30 flex items-center justify-between p-3.5 bg-gradient-to-b from-black/75 to-transparent pointer-events-none">
@@ -497,28 +497,30 @@
 
         <!-- Custom Controls -->
         <div id="playerControls" class="player-overlay-ctrl absolute inset-x-0 bottom-0 z-20 bg-gradient-to-t from-black/95 via-black/70 to-transparent p-3 pt-7">
-          <!-- LTR Progress Scrubber -->
-          <div class="player-scrubber-wrap">
-            <div class="relative h-1.5 w-full rounded-full bg-white/25 overflow-hidden">
-              <div id="playerBufferBar" class="absolute left-0 top-0 bottom-0 bg-white/40" style="width:0%"></div>
-              <div id="playerProgressBar" class="absolute left-0 top-0 bottom-0 bg-crimson" style="width:0%"></div>
+          <!-- YouTube-Style LTR Progress Scrubber -->
+          <div id="playerScrubberWrap" class="player-scrubber-wrap" dir="ltr">
+            <div id="playerSeekTooltip" class="player-seek-tooltip hidden ltr-num">00:00</div>
+            <div id="playerProgressTrack" class="player-progress-track">
+              <div id="playerBufferBar" class="player-buffer-bar" style="width:0%"></div>
+              <div id="playerProgressBar" class="player-progress-bar" style="width:0%"></div>
+              <div id="playerScrubThumb" class="player-scrub-thumb" style="left:0%"></div>
             </div>
-            <input type="range" id="playerSeekInput" min="0" max="100" step="0.1" value="0" class="player-scrubber absolute inset-0">
+            <input type="range" id="playerSeekInput" min="0" max="1000" step="1" value="0" aria-label="تقديم الفيديو" class="player-scrubber">
           </div>
 
-          <div class="mt-1.5 flex items-center justify-between text-xs text-zinc-200" style="direction: ltr;">
-            <div class="flex items-center gap-2">
-              <button type="button" id="playerPlayPauseBtn" aria-label="تشغيل أو إيقاف" class="flex h-8 w-8 items-center justify-center rounded-lg bg-white/10 hover:bg-crimson text-white">
+          <div class="mt-1.5 flex items-center justify-between gap-2 text-xs text-zinc-200" dir="ltr" style="direction: ltr;">
+            <div class="flex items-center gap-1.5 sm:gap-2 min-w-0">
+              <button type="button" id="playerPlayPauseBtn" aria-label="تشغيل أو إيقاف" class="flex h-8 w-8 items-center justify-center rounded-lg bg-white/10 hover:bg-crimson text-white shrink-0">
                 <svg id="playerPlaySvg" class="h-4 w-4" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 3 20 12 6 21 6 3"/></svg>
                 <svg id="playerPauseSvg" class="hidden h-4 w-4" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>
               </button>
-              <button type="button" id="playerRewindBtn" title="-10s" aria-label="ترجيع 10 ثوان" class="flex h-8 w-8 items-center justify-center rounded-lg bg-white/10 hover:bg-white/20 text-white">
+              <button type="button" id="playerRewindBtn" title="-10s" aria-label="ترجيع 10 ثوان" class="flex h-8 w-8 items-center justify-center rounded-lg bg-white/10 hover:bg-white/20 text-white shrink-0">
                 <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
               </button>
-              <button type="button" id="playerForwardBtn" title="+10s" aria-label="تقديم 10 ثوان" class="flex h-8 w-8 items-center justify-center rounded-lg bg-white/10 hover:bg-white/20 text-white">
+              <button type="button" id="playerForwardBtn" title="+10s" aria-label="تقديم 10 ثوان" class="flex h-8 w-8 items-center justify-center rounded-lg bg-white/10 hover:bg-white/20 text-white shrink-0">
                 <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
               </button>
-              <span class="ltr-num text-[11px] font-semibold text-zinc-300">
+              <span class="ltr-num whitespace-nowrap shrink-0 text-[11px] font-semibold text-zinc-300 tabular-nums">
                 <span id="playerCurTime">00:00</span> / <span id="playerDurTime">00:00</span>
               </span>
             </div>

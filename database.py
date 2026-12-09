@@ -87,6 +87,7 @@ def init_db():
             media_col.create_index([('status', 1), ('release_year', -1), ('id', -1)])
             media_col.create_index([('status', 1), ('id', -1)])
             media_col.create_index([('status', 1), ('is_cartoon', 1), ('rating', -1), ('id', -1)])
+            media_col.create_index([('is_transferred', 1), ('target_msg_id', 1), ('is_series', 1), ('status', 1), ('id', -1)])
             mdb['user_library'].create_index([('user_id', 1), ('media_id', 1), ('list_type', 1)], unique=True)
             mdb['watch_progress'].create_index([('user_id', 1), ('media_id', 1)], unique=True)
             mdb['watch_progress'].create_index([('user_id', 1), ('updated_at', -1)])
@@ -892,20 +893,46 @@ _CATALOG_CACHE = {
     'last_refresh': 0.0
 }
 _CATALOG_LOCK = threading.Lock()
+_CATALOG_REVALIDATING = False
+_CATALOG_VERSION = 0
 _MOVIES_LIST_CACHE = {}
+_MOVIES_LIST_LOCK = threading.Lock()
+
+def get_catalog_version() -> int:
+    return _CATALOG_VERSION
 
 def invalidate_catalog_cache():
+    global _CATALOG_VERSION
     with _CATALOG_LOCK:
         _CATALOG_CACHE['last_refresh'] = 0.0
-    _MOVIES_LIST_CACHE.clear()
+        _CATALOG_VERSION += 1
+    with _MOVIES_LIST_LOCK:
+        _MOVIES_LIST_CACHE.clear()
 
 def refresh_catalog_cache(force: bool = False):
+    global _CATALOG_REVALIDATING
     now = time.time()
-    if not force and (now - _CATALOG_CACHE['last_refresh']) < 300.0 and _CATALOG_CACHE['movies']:
-        return
+    age = now - _CATALOG_CACHE['last_refresh']
+    has_data = bool(_CATALOG_CACHE['movies'] or _CATALOG_CACHE['series'])
+    if not force and has_data:
+        if age < 300.0:
+            return
+        if age < 3600.0:
+            if not _CATALOG_REVALIDATING:
+                _CATALOG_REVALIDATING = True
+                def _bg_refresh():
+                    global _CATALOG_REVALIDATING
+                    try:
+                        refresh_catalog_cache(force=True)
+                    finally:
+                        _CATALOG_REVALIDATING = False
+                threading.Thread(target=_bg_refresh, daemon=True).start()
+            return
 
     with _CATALOG_LOCK:
-        if not force and (now - _CATALOG_CACHE['last_refresh']) < 300.0 and _CATALOG_CACHE['movies']:
+        now = time.time()
+        has_data = bool(_CATALOG_CACHE['movies'] or _CATALOG_CACHE['series'])
+        if not force and (now - _CATALOG_CACHE['last_refresh']) < 300.0 and has_data:
             return
 
         raw_series = []
@@ -1698,11 +1725,7 @@ def get_miniapp_movies(page: int = 1, limit: int = 24, query: str = None,
 
             mongo_filter = {'$and': and_clauses} if len(and_clauses) > 1 else (and_clauses[0] if and_clauses else {})
 
-            now_ts = time.time()
-            cached = _MOVIES_LIST_CACHE.get(('mongo', cache_key))
-            if cached and (now_ts - cached['ts']) < 60.0:
-                ordered_ids = cached['ids']
-            else:
+            def _compute_ordered_ids():
                 light_proj = {
                     '_id': 0, 'id': 1, 'is_series': 1, 'series_title': 1,
                     'clean_title': 1, 'title': 1, 'tmdb_id': 1, 'release_year': 1,
@@ -1722,8 +1745,31 @@ def get_miniapp_movies(page: int = 1, limit: int = 24, query: str = None,
                         int(d.get('id') or 0),
                     ), reverse=True)
                 deduped = _dedup_ranked_media_rows(raw_rows)
-                ordered_ids = [r['id'] for r in deduped if r.get('id') is not None]
-                _MOVIES_LIST_CACHE[('mongo', cache_key)] = {'ts': now_ts, 'ids': ordered_ids}
+                return [r['id'] for r in deduped if r.get('id') is not None]
+
+            def _store_cached_ids(ids_list):
+                with _MOVIES_LIST_LOCK:
+                    if len(_MOVIES_LIST_CACHE) >= 128 and ('mongo', cache_key) not in _MOVIES_LIST_CACHE:
+                        oldest_k = min(_MOVIES_LIST_CACHE.items(), key=lambda kv: kv[1].get('ts', 0))[0]
+                        _MOVIES_LIST_CACHE.pop(oldest_k, None)
+                    _MOVIES_LIST_CACHE[('mongo', cache_key)] = {'ts': time.time(), 'ids': ids_list, 'refreshing': False}
+
+            now_ts = time.time()
+            with _MOVIES_LIST_LOCK:
+                cached = _MOVIES_LIST_CACHE.get(('mongo', cache_key))
+            if cached and (now_ts - cached['ts']) < 3600.0:
+                ordered_ids = cached['ids']
+                if (now_ts - cached['ts']) >= 300.0 and not cached.get('refreshing'):
+                    cached['refreshing'] = True
+                    def _bg_list_refresh():
+                        try:
+                            _store_cached_ids(_compute_ordered_ids())
+                        except Exception:
+                            cached['refreshing'] = False
+                    threading.Thread(target=_bg_list_refresh, daemon=True).start()
+            else:
+                ordered_ids = _compute_ordered_ids()
+                _store_cached_ids(ordered_ids)
 
             total = len(ordered_ids)
             page_ids = ordered_ids[offset:offset + limit]

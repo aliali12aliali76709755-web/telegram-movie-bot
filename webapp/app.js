@@ -38,7 +38,12 @@
     playerSpeedIdx: 1,
     speeds: [0.75, 1.0, 1.25, 1.5, 2.0],
     controlsHideTimer: null,
+    centerHideTimer: null,
+    lastHoverRevealTs: 0,
     isSeeking: false,
+    pendingSeekPct: null,
+    playbackSeq: 0,
+    iconsBooted: false,
   };
 
   function cleanDisplayTitle(str) {
@@ -120,9 +125,11 @@
     } catch (_) {}
   }
 
-  function refreshIcons() {
+  function refreshIcons(force = false) {
+    if (!force && state.iconsBooted) return;
     if (window.lucide && typeof window.lucide.createIcons === "function") {
       window.lucide.createIcons();
+      state.iconsBooted = true;
     }
   }
 
@@ -155,7 +162,33 @@
       headers["Content-Type"] = "application/json";
       opts.body = JSON.stringify(opts.body);
     }
-    const resp = await fetch(url, { ...opts, headers, credentials: "same-origin" });
+    const timeoutMs = Number(opts.timeoutMs || 15000);
+    const timeoutCtrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const callerSignal = opts.signal;
+    let onCallerAbort = null;
+    if (timeoutCtrl && callerSignal) {
+      if (callerSignal.aborted) {
+        timeoutCtrl.abort(callerSignal.reason);
+      } else {
+        onCallerAbort = () => timeoutCtrl.abort(callerSignal.reason);
+        callerSignal.addEventListener("abort", onCallerAbort, { once: true });
+      }
+    }
+    const timer = timeoutCtrl ? setTimeout(() => timeoutCtrl.abort(), timeoutMs) : null;
+    let resp;
+    try {
+      resp = await fetch(url, {
+        ...opts,
+        headers,
+        credentials: "same-origin",
+        signal: timeoutCtrl ? timeoutCtrl.signal : callerSignal,
+      });
+    } finally {
+      if (timer) clearTimeout(timer);
+      if (callerSignal && onCallerAbort) {
+        callerSignal.removeEventListener("abort", onCallerAbort);
+      }
+    }
     const data = await resp.json().catch((err) => {
       console.error("apiFetch json error:", url, err);
       return { status: "error", message: "استجابة غير متوقعة" };
@@ -301,7 +334,7 @@
     const isSeries = Number(m.is_series) === 1;
     const widthCls = compact ? "w-32 sm:w-40 shrink-0" : "w-full";
     const ratingBadge = m.rating
-      ? `<span class="ltr-num flex items-center gap-0.5 rounded bg-black/75 px-1.5 py-0.5 text-[10px] font-bold text-amber-300"><i data-lucide="star" class="h-2.5 w-2.5 fill-amber-400 text-amber-400"></i>${escapeHtml(m.rating)}</span>`
+      ? `<span class="ltr-num flex items-center gap-0.5 rounded bg-black/75 px-1.5 py-0.5 text-[10px] font-bold text-amber-300"><svg class="h-2.5 w-2.5 fill-amber-400 text-amber-400" viewBox="0 0 24 24"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>${escapeHtml(m.rating)}</span>`
       : "";
     const metaSub = isSeries
       ? `${escapeHtml(m.seasons_count || 1)} مواسم`
@@ -309,13 +342,16 @@
     const progressBar = m.progress_pct > 0
       ? `<div class="absolute inset-x-0 bottom-0 h-1 bg-white/20"><div class="h-full bg-crimson" style="width:${Math.min(100, Number(m.progress_pct))}%"></div></div>`
       : "";
+    const fallbackIconSvg = isSeries
+      ? `<svg class="h-7 w-7 text-zinc-500 mb-1" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="20" height="15" rx="2" ry="2"/><polyline points="17 2 12 7 7 2"/></svg>`
+      : `<svg class="h-7 w-7 text-zinc-500 mb-1" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="20" height="20" rx="2.18" ry="2.18"/><line x1="7" y1="2" x2="7" y2="22"/><line x1="17" y1="2" x2="17" y2="22"/><line x1="2" y1="12" x2="22" y2="12"/><line x1="2" y1="7" x2="7" y2="7"/><line x1="2" y1="17" x2="7" y2="17"/><line x1="17" y1="17" x2="22" y2="17"/><line x1="17" y1="7" x2="22" y2="7"/></svg>`;
 
     return `
       <div role="button" tabindex="0" data-media-id="${Number(m.id)}" class="media-card ${widthCls} cursor-pointer space-y-1.5 text-right">
         <div class="media-poster-frame">
-          ${poster ? `<img src="${escapeHtml(poster)}" alt="${title}" loading="lazy" class="h-full w-full object-cover" onerror="this.style.display='none'">` : ""}
+          ${poster ? `<img src="${escapeHtml(poster)}" alt="${title}" loading="lazy" decoding="async" class="h-full w-full object-cover" onerror="this.style.display='none'">` : ""}
           <div class="absolute inset-0 -z-10 flex flex-col items-center justify-center p-2 text-center bg-elevated">
-            <i data-lucide="${isSeries ? "tv" : "film"}" class="h-7 w-7 text-zinc-500 mb-1"></i>
+            ${fallbackIconSvg}
             <span class="text-[11px] font-semibold text-zinc-400 line-clamp-2">${title}</span>
           </div>
           <div class="absolute top-2 right-2 left-2 flex items-center justify-between gap-1">
@@ -349,7 +385,6 @@
         if (newRes.ok) {
           const el = document.getElementById("homeNewestRow");
           if (el) el.innerHTML = dedupeMediaList(newRes.data.items || []).map((m) => buildMediaCardHtml(m, true)).join("");
-          refreshIcons();
         }
       })
       .catch(() => { anyFail = true; });
@@ -359,7 +394,6 @@
         if (movRes.ok) {
           const el = document.getElementById("homeMoviesRow");
           if (el) el.innerHTML = dedupeMediaList(movRes.data.items || []).map((m) => buildMediaCardHtml(m, true)).join("");
-          refreshIcons();
         }
       })
       .catch(() => { anyFail = true; });
@@ -369,7 +403,6 @@
         if (serRes.ok) {
           const el = document.getElementById("homeSeriesRow");
           if (el) el.innerHTML = dedupeMediaList(serRes.data.items || []).map((m) => buildMediaCardHtml(m, true)).join("");
-          refreshIcons();
         }
       })
       .catch(() => { anyFail = true; });
@@ -389,7 +422,6 @@
     if (res.ok && res.data.items && res.data.items.length > 0) {
       sec.classList.remove("hidden");
       row.innerHTML = res.data.items.map((m) => buildMediaCardHtml(m, true)).join("");
-      refreshIcons();
     } else {
       sec.classList.add("hidden");
     }
@@ -413,7 +445,7 @@
       const desc = escapeHtml(cleanDisplayDescription(m.description || ""));
       return `
         <div data-hero-idx="${idx}" class="hero-slide absolute inset-0 transition-opacity duration-500 ${idx === 0 ? "opacity-100 z-10" : "opacity-0 z-0 pointer-events-none"}">
-          ${bg ? `<img src="${escapeHtml(bg)}" alt="${title}" class="h-full w-full object-cover opacity-80" onerror="this.style.opacity='0'">` : ""}
+          ${bg ? `<img src="${escapeHtml(bg)}" alt="${title}" decoding="async" class="h-full w-full object-cover opacity-80" onerror="this.style.opacity='0'">` : ""}
           <div class="absolute inset-0 bg-gradient-to-t from-surface via-surface/75 to-transparent"></div>
           <div class="absolute bottom-7 right-5 left-5 max-w-2xl space-y-2">
             <div class="flex flex-wrap items-center gap-2 text-[11px]">
@@ -425,11 +457,11 @@
             ${desc ? `<p class="text-xs sm:text-sm text-zinc-300 line-clamp-2 max-w-xl">${desc}</p>` : ""}
             <div class="pt-1 flex items-center gap-2.5">
               <button type="button" data-hero-play="${Number(m.id)}" class="btn-primary flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs">
-                <i data-lucide="play" class="h-3.5 w-3.5 fill-white"></i>
+                <svg class="h-3.5 w-3.5 fill-white" viewBox="0 0 24 24"><polygon points="6 3 20 12 6 21 6 3"/></svg>
                 <span>مشاهدة الآن</span>
               </button>
               <button type="button" data-media-id="${Number(m.id)}" class="btn-secondary flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs">
-                <i data-lucide="info" class="h-3.5 w-3.5"></i>
+                <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
                 <span>التفاصيل</span>
               </button>
             </div>
@@ -443,10 +475,14 @@
         <button type="button" data-hero-dot="${idx}" class="h-1.5 rounded-full transition-all ${idx === 0 ? "w-6 bg-crimson" : "w-2 bg-white/30"}"></button>
       `).join("");
     }
-    refreshIcons();
 
     if (state.heroTimer) clearInterval(state.heroTimer);
-    state.heroTimer = setInterval(() => goToHero((state.heroIdx + 1) % state.featured.length), 6500);
+    state.heroTimer = setInterval(() => {
+      if (document.hidden || state.view !== "home") return;
+      const modalOpen = !document.getElementById("movieModal")?.classList.contains("hidden");
+      if (modalOpen) return;
+      goToHero((state.heroIdx + 1) % state.featured.length);
+    }, 6500);
   }
 
   function goToHero(idx) {
@@ -530,6 +566,7 @@
       const res = await apiFetch(`/api/movies?${qs.toString()}`, ctrl ? { signal: ctrl.signal } : {});
       if (mySeq !== state.explore.reqSeq) return;
       if (res.ok && res.data.status === "success") {
+        const prevCount = reset ? 0 : state.explore.items.length;
         const newItems = res.data.items || [];
         state.explore.items = dedupeMediaList(reset ? newItems : state.explore.items.concat(newItems));
         state.explore.total = res.data.total || 0;
@@ -551,13 +588,17 @@
           } else {
             empty?.classList.add("hidden");
             empty?.classList.remove("flex");
-            grid.innerHTML = state.explore.items.map((m) => buildMediaCardHtml(m, false)).join("");
+            if (reset) {
+              grid.innerHTML = state.explore.items.map((m) => buildMediaCardHtml(m, false)).join("");
+            } else if (state.explore.items.length > prevCount) {
+              const addedHtml = state.explore.items.slice(prevCount).map((m) => buildMediaCardHtml(m, false)).join("");
+              grid.insertAdjacentHTML("beforeend", addedHtml);
+            }
           }
         }
         if (loadMoreBtn) {
           loadMoreBtn.classList.toggle("hidden", !state.explore.hasMore);
         }
-        refreshIcons();
       } else {
         throw new Error(res.data.message || "Error");
       }
@@ -902,27 +943,49 @@
       clearTimeout(state.controlsHideTimer);
       state.controlsHideTimer = null;
     }
+    if (state.centerHideTimer) {
+      clearTimeout(state.centerHideTimer);
+      state.centerHideTimer = null;
+    }
   }
 
-  function hidePlayerControls() {
+  function hidePlayerControls(forceHideAll = false) {
     clearControlsHideTimer();
     const wrapper = document.getElementById("modalPlayerWrapper");
     const video = document.getElementById("modalVideoPlayer");
     if (!wrapper) return;
-    if (video && (video.paused || video.ended)) return;
+    wrapper.classList.add("center-hidden");
+    if (!forceHideAll && video && (video.paused || video.ended)) return;
     wrapper.classList.add("controls-hidden");
   }
 
-  function showPlayerControls(autoHideIfPlaying = true) {
+  function showPlayerControls(autoHide = true, delayMs = 2000) {
     clearControlsHideTimer();
     const wrapper = document.getElementById("modalPlayerWrapper");
     const video = document.getElementById("modalVideoPlayer");
     if (!wrapper) return;
-    wrapper.classList.remove("controls-hidden");
-    if (autoHideIfPlaying && video && !video.paused && !video.ended) {
+    wrapper.classList.remove("controls-hidden", "center-hidden");
+    if (!autoHide) return;
+    if (video && !video.paused && !video.ended) {
       state.controlsHideTimer = setTimeout(() => {
-        hidePlayerControls();
-      }, 2000);
+        hidePlayerControls(true);
+      }, delayMs);
+    } else if (video && video.paused) {
+      // Auto-dismiss giant center pause button after ~2s so frame stays unobstructed
+      state.centerHideTimer = setTimeout(() => {
+        wrapper.classList.add("center-hidden");
+      }, delayMs);
+    }
+  }
+
+  function togglePlayerControls() {
+    const wrapper = document.getElementById("modalPlayerWrapper");
+    if (!wrapper) return;
+    const isHidden = wrapper.classList.contains("controls-hidden");
+    if (isHidden) {
+      showPlayerControls(true, 2200);
+    } else {
+      hidePlayerControls(true);
     }
   }
 
@@ -1000,15 +1063,21 @@
 
     const progBar = document.getElementById("playerProgressBar");
     const bufBar = document.getElementById("playerBufferBar");
+    const thumbEl = document.getElementById("playerScrubThumb");
+    const seekTip = document.getElementById("playerSeekTooltip");
     const seekInput = document.getElementById("playerSeekInput");
     if (progBar) progBar.style.width = "0%";
     if (bufBar) bufBar.style.width = "0%";
+    if (thumbEl) thumbEl.style.left = "0%";
+    if (seekTip) seekTip.classList.add("hidden");
     if (seekInput) seekInput.value = "0";
     document.getElementById("playerCurTime").textContent = "00:00";
     document.getElementById("playerDurTime").textContent = "00:00";
 
+    const playSeq = ++state.playbackSeq;
     state.currentPlayingMediaId = Number(mediaId);
     const res = await apiFetch(`/api/media/${Number(mediaId)}/stream-url`);
+    if (playSeq !== state.playbackSeq) return;
     if (!res.ok || !res.data.stream_url) {
       spinner?.classList.add("hidden");
       errOverlay?.classList.remove("hidden");
@@ -1021,6 +1090,10 @@
     video.src = res.data.stream_url;
     video.load();
     video.onloadedmetadata = () => {
+      if (playSeq !== state.playbackSeq) return;
+      if (video.duration > 0) {
+        document.getElementById("playerDurTime").textContent = formatTime(video.duration);
+      }
       if (resumeAtSec > 5 && video.duration && resumeAtSec < video.duration - 10) {
         video.currentTime = resumeAtSec;
       }
@@ -1028,10 +1101,12 @@
     const p = video.play();
     if (p) {
       p.then(() => {
+        if (playSeq !== state.playbackSeq) return;
         spinner?.classList.add("hidden");
         updatePlayerPlayIcon(true);
-        showPlayerControls(true);
+        showPlayerControls(true, 1800);
       }).catch(() => {
+        if (playSeq !== state.playbackSeq) return;
         spinner?.classList.add("hidden");
         updatePlayerPlayIcon(false);
         showPlayerControls(false);
@@ -1041,6 +1116,9 @@
   }
 
   function stopPlayer() {
+    state.playbackSeq++;
+    state.isSeeking = false;
+    state.pendingSeekPct = null;
     clearControlsHideTimer();
     saveWatchProgressNow();
     const wrapper = document.getElementById("modalPlayerWrapper");
@@ -1052,7 +1130,7 @@
     }
     state.currentPlayingMediaId = null;
     updatePlayerPlayIcon(false);
-    wrapper?.classList.remove("controls-hidden");
+    wrapper?.classList.remove("controls-hidden", "center-hidden");
     wrapper?.classList.add("hidden");
   }
 
@@ -1085,23 +1163,49 @@
     const video = document.getElementById("modalVideoPlayer");
     const spinner = document.getElementById("playerSpinner");
     const seekInput = document.getElementById("playerSeekInput");
+    const scrubWrap = document.getElementById("playerScrubberWrap");
+    const seekTip = document.getElementById("playerSeekTooltip");
     if (!video) return;
+
+    function updateScrubUi(pctNorm, durSec, showTooltip = false) {
+      const clamped = Math.max(0, Math.min(1, Number(pctNorm) || 0));
+      const pct = clamped * 100;
+      const bar = document.getElementById("playerProgressBar");
+      const thumb = document.getElementById("playerScrubThumb");
+      if (bar) bar.style.width = `${pct.toFixed(3)}%`;
+      if (thumb) thumb.style.left = `${pct.toFixed(3)}%`;
+      if (seekInput && !state.isSeeking) seekInput.value = String(Math.round(pct * 10));
+      if (seekTip) {
+        if (showTooltip && durSec > 0) {
+          seekTip.textContent = formatTime(clamped * durSec);
+          seekTip.style.left = `${Math.max(6, Math.min(94, pct)).toFixed(2)}%`;
+          seekTip.classList.remove("hidden");
+        } else {
+          seekTip.classList.add("hidden");
+        }
+      }
+    }
+
+    function pctFromClientX(clientX) {
+      const target = scrubWrap || seekInput;
+      if (!target) return 0;
+      const rect = target.getBoundingClientRect();
+      if (!rect.width) return 0;
+      return Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+    }
 
     video.addEventListener("progress", () => {
       if (video.duration > 0 && video.buffered.length > 0) {
         const end = video.buffered.end(video.buffered.length - 1);
         const pct = Math.min(100, (end / video.duration) * 100);
         const buf = document.getElementById("playerBufferBar");
-        if (buf) buf.style.width = `${pct}%`;
+        if (buf) buf.style.width = `${pct.toFixed(2)}%`;
       }
     });
 
     video.addEventListener("timeupdate", () => {
-      if (video.duration > 0) {
-        const pct = (video.currentTime / video.duration) * 100;
-        const bar = document.getElementById("playerProgressBar");
-        if (bar) bar.style.width = `${pct}%`;
-        if (seekInput && !state.isSeeking) seekInput.value = String(pct.toFixed(1));
+      if (video.duration > 0 && !state.isSeeking) {
+        updateScrubUi(video.currentTime / video.duration, video.duration, false);
         document.getElementById("playerCurTime").textContent = formatTime(video.currentTime);
         document.getElementById("playerDurTime").textContent = formatTime(video.duration);
         if (Date.now() - state.lastProgressSaveTs > 8000) {
@@ -1114,16 +1218,16 @@
     video.addEventListener("canplay", () => spinner?.classList.add("hidden"));
     video.addEventListener("play", () => {
       updatePlayerPlayIcon(true);
-      showPlayerControls(true);
+      showPlayerControls(true, 1600);
     });
     video.addEventListener("playing", () => {
       spinner?.classList.add("hidden");
       updatePlayerPlayIcon(true);
-      showPlayerControls(true);
+      showPlayerControls(true, 1600);
     });
     video.addEventListener("pause", () => {
       updatePlayerPlayIcon(false);
-      showPlayerControls(false);
+      showPlayerControls(true, 2000);
       saveWatchProgressNow();
     });
     video.addEventListener("ended", () => {
@@ -1138,14 +1242,16 @@
       document.getElementById("playerErrorMsg").textContent = "تعذر تشغيل مصدر الفيديو أو انقطع الاتصال.";
     });
 
-    // Tapping video surface reveals controls + center toggle cleanly for 2s
+    // Single tap on video surface toggles controls & center button cleanly (works when playing OR paused)
     video.addEventListener("click", (e) => {
       e.stopPropagation();
-      showPlayerControls(true);
+      if (wrapper && !wrapper.classList.contains("controls-hidden") && (Date.now() - (state.lastHoverRevealTs || 0)) < 350) {
+        // Mouse pointer moved onto hidden player just before clicking: keep revealed instead of flickering hidden->shown->hidden
+        showPlayerControls(true, 2200);
+        return;
+      }
+      togglePlayerControls();
     });
-    video.addEventListener("touchstart", () => {
-      showPlayerControls(true);
-    }, { passive: true });
 
     // Center play/pause overlay toggle
     document.getElementById("playerCenterToggleBtn")?.addEventListener("click", (e) => {
@@ -1153,55 +1259,103 @@
       if (video.paused || video.ended) {
         const p = video.play();
         if (p && typeof p.catch === "function") p.catch(() => {});
+        showPlayerControls(true, 1200);
       } else {
         video.pause();
+        showPlayerControls(true, 2000);
       }
-      showPlayerControls(true);
     });
 
-    // Keep controls alive while interacting with bars
+    // Keep controls alive while tapping inside bottom/top control bars
     document.getElementById("playerControls")?.addEventListener("click", (e) => {
       e.stopPropagation();
-      showPlayerControls(true);
+      showPlayerControls(true, 2400);
     });
     document.getElementById("playerTopBar")?.addEventListener("click", (e) => {
       e.stopPropagation();
-      showPlayerControls(true);
+      showPlayerControls(true, 2400);
     });
 
     if (wrapper) {
       let lastMoveTs = 0;
-      wrapper.addEventListener("mousemove", (e) => {
-        if (e.movementX === 0 && e.movementY === 0) return;
+      wrapper.addEventListener("pointermove", (e) => {
+        if (e.pointerType !== "mouse") return;
         const now = Date.now();
-        if (now - lastMoveTs < 150) return;
+        if (now - lastMoveTs < 180) return;
         lastMoveTs = now;
-        showPlayerControls(true);
+        if (wrapper.classList.contains("controls-hidden")) {
+          state.lastHoverRevealTs = now;
+        }
+        showPlayerControls(true, 2200);
+      });
+    }
+
+    // YouTube-style LTR Scrubber: visual scrub & timestamp preview while dragging, single HTTP Range seek on release
+    const scrubEl = scrubWrap || seekInput;
+    if (scrubEl) {
+      scrubEl.addEventListener("pointerdown", (e) => {
+        e.stopPropagation();
+        state.isSeeking = true;
+        scrubWrap?.classList.add("is-seeking");
+        try { scrubEl.setPointerCapture(e.pointerId); } catch (_) {}
+        const pctNorm = pctFromClientX(e.clientX);
+        state.pendingSeekPct = pctNorm;
+        const dur = video.duration || 0;
+        updateScrubUi(pctNorm, dur, dur > 0);
+        if (dur > 0) {
+          document.getElementById("playerCurTime").textContent = formatTime(pctNorm * dur);
+        }
+        showPlayerControls(false);
+      });
+
+      scrubEl.addEventListener("pointermove", (e) => {
+        const dur = video.duration || 0;
+        if (state.isSeeking) {
+          const pctNorm = pctFromClientX(e.clientX);
+          state.pendingSeekPct = pctNorm;
+          updateScrubUi(pctNorm, dur, dur > 0);
+          if (dur > 0) {
+            document.getElementById("playerCurTime").textContent = formatTime(pctNorm * dur);
+          }
+        } else if (e.pointerType === "mouse" && dur > 0 && seekTip) {
+          const pctNorm = pctFromClientX(e.clientX);
+          seekTip.textContent = formatTime(pctNorm * dur);
+          seekTip.style.left = `${Math.max(6, Math.min(94, pctNorm * 100)).toFixed(2)}%`;
+          seekTip.classList.remove("hidden");
+        }
+      });
+
+      const finishPointerSeek = () => {
+        if (!state.isSeeking) return;
+        state.isSeeking = false;
+        scrubWrap?.classList.remove("is-seeking");
+        const dur = video.duration || 0;
+        if (dur > 0 && state.pendingSeekPct !== null) {
+          const targetTime = state.pendingSeekPct * dur;
+          video.currentTime = targetTime;
+          updateScrubUi(state.pendingSeekPct, dur, false);
+          document.getElementById("playerCurTime").textContent = formatTime(targetTime);
+        } else {
+          seekTip?.classList.add("hidden");
+        }
+        state.pendingSeekPct = null;
+        showPlayerControls(true, 2200);
+      };
+
+      scrubEl.addEventListener("pointerup", finishPointerSeek);
+      scrubEl.addEventListener("pointercancel", finishPointerSeek);
+      scrubEl.addEventListener("pointerleave", () => {
+        if (!state.isSeeking) seekTip?.classList.add("hidden");
       });
     }
 
     if (seekInput) {
-      const startSeek = () => {
-        state.isSeeking = true;
-        showPlayerControls(true);
-      };
-      const endSeek = () => {
-        state.isSeeking = false;
-        showPlayerControls(true);
-      };
-      seekInput.addEventListener("pointerdown", startSeek);
-      seekInput.addEventListener("touchstart", startSeek, { passive: true });
-      seekInput.addEventListener("pointerup", endSeek);
-      seekInput.addEventListener("touchend", endSeek);
-      seekInput.addEventListener("change", endSeek);
-      seekInput.addEventListener("input", (e) => {
-        showPlayerControls(true);
-        if (video.duration > 0) {
-          const pct = parseFloat(e.target.value);
-          const targetTime = (pct / 100) * video.duration;
+      seekInput.addEventListener("change", (e) => {
+        if (!state.isSeeking && video.duration > 0) {
+          const pctNorm = Math.max(0, Math.min(1, (parseFloat(e.target.value) || 0) / 1000));
+          const targetTime = pctNorm * video.duration;
           video.currentTime = targetTime;
-          const bar = document.getElementById("playerProgressBar");
-          if (bar) bar.style.width = `${pct}%`;
+          updateScrubUi(pctNorm, video.duration, false);
           document.getElementById("playerCurTime").textContent = formatTime(targetTime);
         }
       });
@@ -1356,14 +1510,13 @@
           <div class="relative">
             ${buildMediaCardHtml(m, false)}
             <button type="button" data-del-history="${Number(m.id)}" title="إزالة من السجل" class="absolute top-2 left-2 z-20 flex h-7 w-7 items-center justify-center rounded-full bg-black/80 text-zinc-200 hover:bg-crimson">
-              <i data-lucide="trash-2" class="h-3.5 w-3.5"></i>
+              <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
             </button>
           </div>
         `).join("");
       } else {
         grid.innerHTML = items.map((m) => buildMediaCardHtml(m, false)).join("");
       }
-      refreshIcons();
     }
   }
 

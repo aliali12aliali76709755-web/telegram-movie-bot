@@ -244,20 +244,51 @@ def run_browser_e2e():
 
             # Immediately visible while playing
             assert not page.evaluate("document.getElementById('modalPlayerWrapper').classList.contains('controls-hidden')")
-            # After > 2000ms of playback inactivity, controls-hidden must be active
+            # After > 1800ms of playback inactivity, controls-hidden and center-hidden must be active
             page.wait_for_function("document.getElementById('modalPlayerWrapper').classList.contains('controls-hidden')", timeout=4000)
-            # Tap video surface (away from center toggle) -> controls reappear & playback continues
+            assert page.evaluate("document.getElementById('modalPlayerWrapper').classList.contains('center-hidden')")
+
+            # Tap video surface once -> controls & center button reappear & playback continues
             page.click("#modalVideoPlayer", position={"x": 24, "y": 80})
             assert not page.evaluate("document.getElementById('modalPlayerWrapper').classList.contains('controls-hidden')")
+            assert not page.evaluate("document.getElementById('modalPlayerWrapper').classList.contains('center-hidden')")
             assert page.evaluate("document.getElementById('modalVideoPlayer').paused") is False
-            # Pause via center toggle -> controls stay visible past 2200ms
+
+            # Tap video surface again after hover settle -> toggles controls & center button OFF immediately
+            page.wait_for_timeout(400)
+            page.click("#modalVideoPlayer", position={"x": 24, "y": 80})
+            assert page.evaluate("document.getElementById('modalPlayerWrapper').classList.contains('controls-hidden')")
+            assert page.evaluate("document.getElementById('modalPlayerWrapper').classList.contains('center-hidden')")
+
+            # Reveal controls again, pause via center toggle -> giant center button auto-hides after ~2s even while paused!
+            page.click("#modalVideoPlayer", position={"x": 24, "y": 80})
             page.click("#playerCenterToggleBtn")
-            page.wait_for_timeout(2200)
-            st_after_wait = page.evaluate("(() => { const v=document.getElementById('modalVideoPlayer'); return {paused:v.paused, ended:v.ended, t:v.currentTime, hidden:document.getElementById('modalPlayerWrapper').classList.contains('controls-hidden')}; })()")
+            page.wait_for_timeout(2300)
+            st_after_wait = page.evaluate("(() => { const v=document.getElementById('modalVideoPlayer'); const w=document.getElementById('modalPlayerWrapper'); return {paused:v.paused, ended:v.ended, t:v.currentTime, controlsHidden:w.classList.contains('controls-hidden'), centerHidden:w.classList.contains('center-hidden')}; })()")
             assert st_after_wait["paused"] is True, f"Video did not stay paused: {st_after_wait}"
-            assert not st_after_wait["hidden"], f"Controls hid while paused: {st_after_wait}"
+            assert st_after_wait["centerHidden"] is True, f"Center pause button must auto-hide while paused: {st_after_wait}"
+            # Single tap on paused video toggles bottom controls OFF too
+            page.wait_for_timeout(400)
+            page.click("#modalVideoPlayer", position={"x": 24, "y": 80})
+            assert page.evaluate("document.getElementById('modalPlayerWrapper').classList.contains('controls-hidden')")
+
+            # 4) Verify YouTube-style LTR scrubber: dir=ltr, tooltip on drag, deferred seek on pointerup
+            page.click("#modalVideoPlayer", position={"x": 24, "y": 80})
+            scrub_box = page.locator("#playerScrubberWrap").bounding_box()
+            assert scrub_box and scrub_box["width"] > 100
+            assert page.get_attribute("#playerScrubberWrap", "dir") == "ltr"
+            page.mouse.move(scrub_box["x"] + scrub_box["width"] * 0.2, scrub_box["y"] + scrub_box["height"] / 2)
+            page.mouse.down()
+            page.mouse.move(scrub_box["x"] + scrub_box["width"] * 0.65, scrub_box["y"] + scrub_box["height"] / 2)
+            tip_state = page.evaluate("""() => {
+                const tip = document.getElementById('playerSeekTooltip');
+                const bar = document.getElementById('playerProgressBar');
+                return { hidden: tip.classList.contains('hidden'), text: tip.textContent.trim(), width: bar.style.width };
+            }""")
+            assert not tip_state["hidden"] and tip_state["text"], f"Scrub tooltip missing during drag: {tip_state}"
+            page.mouse.up()
             page.click("#modalCloseBtn")
-            print("  [PASS] Video player 2-second controls auto-hide, tap-to-show, and pause persistence verified")
+            print("  [PASS] Video player toggle/auto-hide, paused center-btn dismiss, and YouTube LTR scrubber verified")
 
             # 4) Verify "عن المنصة" live stats dialog from header & Privacy Policy trigger
             page.click("#headerAboutBtn")

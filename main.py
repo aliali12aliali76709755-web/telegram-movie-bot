@@ -77,7 +77,27 @@ WEBAPP_DIR = os.path.realpath(os.path.join(BASE_DIR, "webapp"))
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 _DOC_METADATA_CACHE = {}
 _DOC_CACHE_LOCK = threading.Lock()
+_STREAM_ITEM_CACHE = {}
+_STREAM_ITEM_LOCK = threading.Lock()
 _CACHE_TTL = 7200  # 2 hours
+
+
+def _get_stream_item_cached(item_id: int):
+    import database
+    ver = database.get_catalog_version()
+    now = time.time()
+    with _STREAM_ITEM_LOCK:
+        entry = _STREAM_ITEM_CACHE.get(item_id)
+        if entry and entry[0] == ver and (now - entry[2]) < 600:
+            return entry[1]
+    item = database.get_movie_by_id(item_id)
+    if item:
+        with _STREAM_ITEM_LOCK:
+            if len(_STREAM_ITEM_CACHE) >= 1000:
+                oldest = min(_STREAM_ITEM_CACHE.items(), key=lambda kv: kv[1][2])[0]
+                _STREAM_ITEM_CACHE.pop(oldest, None)
+            _STREAM_ITEM_CACHE[item_id] = (ver, item, now)
+    return item
 
 
 def get_cached_media_document(target_msg_id):
@@ -194,7 +214,7 @@ def resolve_media_target(item_id: int):
     import database
     from bot import bot as telethon_bot, MOVIES_PEER, SERIES_PEER, get_channel_peers_for_item
 
-    item = database.get_movie_by_id(item_id)
+    item = _get_stream_item_cached(item_id)
     if not item or not item.get("target_msg_id"):
         mdb = database.get_mongo_db()
         if mdb is not None:
@@ -466,8 +486,7 @@ class HealthHandler(BaseHTTPRequestHandler):
                     is_download = params.get("download", ["0"])[0].lower() in ("1", "true", "yes")
                     cd_header = None
                     if is_download:
-                        import database
-                        dl_item = database.get_movie_by_id(item_id)
+                        dl_item = _get_stream_item_cached(item_id)
                         cd_header = _build_content_disposition(dl_item, item_id, mime_type)
                     range_header = self.headers.get("Range")
                     if range_header:
@@ -532,7 +551,7 @@ class HealthHandler(BaseHTTPRequestHandler):
             uid = int(ctx["uid"])
             role = ctx.get("role", "user")
 
-        item = database.get_movie_by_id(item_id)
+        item = _get_stream_item_cached(item_id)
         if not item:
             self.send_error_json(404, "NOT_FOUND", "العمل غير موجود")
             return None
@@ -579,8 +598,7 @@ class HealthHandler(BaseHTTPRequestHandler):
         is_download = params.get("download", ["0"])[0].lower() in ("1", "true", "yes")
         cd_header = None
         if is_download:
-            import database
-            dl_item = database.get_movie_by_id(item_id)
+            dl_item = _get_stream_item_cached(item_id)
             cd_header = _build_content_disposition(dl_item, item_id, mime_type)
 
         self.send_response(206 if is_range_request else 200)
@@ -598,22 +616,24 @@ class HealthHandler(BaseHTTPRequestHandler):
         self.send_cors_headers()
         self.end_headers()
 
-        CHUNK_SIZE = 524288
+        CHUNK_SIZE = 262144
         num_chunks = max(1, (content_length + CHUNK_SIZE - 1) // CHUNK_SIZE)
-        PREFETCH_CHUNKS = 32
+        PREFETCH_CHUNKS = 12
         chunk_q = queue.Queue(maxsize=PREFETCH_CHUNKS)
         stop_event = threading.Event()
 
         async def fetch_chunks():
+            dl_iter = None
             try:
                 bytes_yielded = 0
-                async for chunk in telethon_bot.iter_download(
+                dl_iter = telethon_bot.iter_download(
                     doc,
                     offset=start,
                     limit=num_chunks,
                     chunk_size=CHUNK_SIZE,
-                    request_size=524288,
-                ):
+                    request_size=CHUNK_SIZE,
+                )
+                async for chunk in dl_iter:
                     if stop_event.is_set():
                         break
                     if not chunk:
@@ -642,6 +662,11 @@ class HealthHandler(BaseHTTPRequestHandler):
                     except queue.Full:
                         await asyncio.sleep(0.01)
             finally:
+                if dl_iter is not None and hasattr(dl_iter, "close"):
+                    try:
+                        await dl_iter.close()
+                    except Exception:
+                        pass
                 while not stop_event.is_set():
                     try:
                         chunk_q.put_nowait(None)
@@ -656,6 +681,7 @@ class HealthHandler(BaseHTTPRequestHandler):
         fetch_fut = asyncio.run_coroutine_threadsafe(fetch_chunks(), BOT_ASYNC_LOOP)
 
         try:
+            self.connection.settimeout(30)
             self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         except Exception:
             pass
@@ -1502,6 +1528,22 @@ async def main():
 
     t_http = threading.Thread(target=start_http_server, daemon=True)
     t_http.start()
+
+    def _warm_startup_caches():
+        try:
+            import database
+            database.refresh_catalog_cache()
+            database.get_featured_movies(limit=6)
+            database.get_miniapp_movies(page=1, limit=12, sort="newest", content_type="all")
+            database.get_miniapp_movies(page=1, limit=12, sort="featured", content_type="movies")
+            database.get_miniapp_series(page=1, limit=12)
+            database.get_genres_summary()
+            database.get_available_years()
+            print("Catalog & Home caches pre-warmed in RAM.", flush=True)
+        except Exception as e:
+            print(f"Notice pre-warming caches: {security_service.mask_secret(str(e))}", flush=True)
+
+    threading.Thread(target=_warm_startup_caches, daemon=True).start()
 
     t_keepalive = threading.Thread(target=keep_alive_watchdog, daemon=True)
     t_keepalive.start()
