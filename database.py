@@ -1698,15 +1698,6 @@ def get_miniapp_movies(page: int = 1, limit: int = 24, query: str = None,
 
             mongo_filter = {'$and': and_clauses} if len(and_clauses) > 1 else (and_clauses[0] if and_clauses else {})
 
-            if sort == 'rating':
-                sort_spec = [('rating', -1), ('id', -1)]
-            elif sort == 'year':
-                sort_spec = [('release_year', -1), ('id', -1)]
-            elif sort == 'newest':
-                sort_spec = [('id', -1)]
-            else:  # 'featured' - balances quality, poster availability and rating
-                sort_spec = [('is_transferred', -1), ('rating', -1), ('id', -1)]
-
             now_ts = time.time()
             cached = _MOVIES_LIST_CACHE.get(('mongo', cache_key))
             if cached and (now_ts - cached['ts']) < 60.0:
@@ -1717,7 +1708,19 @@ def get_miniapp_movies(page: int = 1, limit: int = 24, query: str = None,
                     'clean_title': 1, 'title': 1, 'tmdb_id': 1, 'release_year': 1,
                     'rating': 1, 'quality': 1, 'file_size': 1, 'poster_url': 1,
                 }
-                raw_rows = list(col.find(mongo_filter, light_proj).sort(sort_spec).allow_disk_use(True))
+                raw_rows = list(col.find(mongo_filter, light_proj))
+                if sort == 'rating':
+                    raw_rows.sort(key=lambda d: (float(d.get('rating') or 0), int(d.get('id') or 0)), reverse=True)
+                elif sort == 'year':
+                    raw_rows.sort(key=lambda d: (int(d.get('release_year') or 0), int(d.get('id') or 0)), reverse=True)
+                elif sort == 'newest':
+                    raw_rows.sort(key=lambda d: int(d.get('id') or 0), reverse=True)
+                else:  # 'featured' - prioritize works with posters & higher rating in Python (avoids Atlas M0 32MB sort limit)
+                    raw_rows.sort(key=lambda d: (
+                        1 if str(d.get('poster_url') or '').strip() else 0,
+                        float(d.get('rating') or 0),
+                        int(d.get('id') or 0),
+                    ), reverse=True)
                 deduped = _dedup_ranked_media_rows(raw_rows)
                 ordered_ids = [r['id'] for r in deduped if r.get('id') is not None]
                 _MOVIES_LIST_CACHE[('mongo', cache_key)] = {'ts': now_ts, 'ids': ordered_ids}
