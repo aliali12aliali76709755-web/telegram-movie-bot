@@ -247,6 +247,36 @@ class TestDedupAndFixes(unittest.TestCase):
             self.assertEqual(meta["clean_title"], "The Wild Robot")
             self.assertEqual(meta["arabic_title"], "الروبوت البري")
 
+    def test_search_cleaning_and_prefix_corroborated_tmdb_scoring(self):
+        self.assertEqual(metadata_enricher.clean_movie_search_title("Legally Blonde (2001) - 720"), "Legally Blonde")
+        self.assertEqual(metadata_enricher.clean_movie_search_title("Immaculate (2024) - 2K"), "Immaculate")
+        self.assertEqual(metadata_enricher.clean_movie_search_title("War m a.chine 2026"), "War Machine")
+        self.assertEqual(metadata_enricher.clean_movie_search_title("بدون عنوان"), "")
+        cands_ext = metadata_enricher.generate_candidate_queries("Extraction 1")
+        self.assertIn("Extraction", cands_ext)
+
+        hobbit_hit = {
+            "title": "The Hobbit: The Battle of the Five Armies",
+            "original_title": "The Hobbit: The Battle of the Five Armies",
+            "release_date": "2014-12-10",
+            "vote_count": 16101,
+        }
+        sc_h = metadata_enricher._score_tmdb_candidate(
+            hobbit_hit, ["The Hobbit 3"], expected_year=2014, expected_part=3, is_series=False
+        )
+        self.assertGreater(sc_h, 52.0)
+
+        strangelove_hit = {
+            "title": "Dr. Strangelove or: How I Learned to Stop Worrying and Love the Bomb",
+            "original_title": "Dr. Strangelove or: How I Learned to Stop Worrying and Love the Bomb",
+            "release_date": "1964-01-29",
+            "vote_count": 6542,
+        }
+        sc_s = metadata_enricher._score_tmdb_candidate(
+            strangelove_hit, ["Dr Strangelove"], expected_year=1964, expected_part=1, is_series=False
+        )
+        self.assertGreater(sc_s, 52.0)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

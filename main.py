@@ -232,7 +232,7 @@ def resolve_media_target(item_id: int):
     from bot import bot as telethon_bot, MOVIES_PEER, SERIES_PEER, get_channel_peers_for_item
 
     item = _get_stream_item_cached(item_id)
-    if not item or not item.get("target_msg_id"):
+    if not item or not item.get("target_msg_id") or not item.get("channel_id"):
         mdb = database.get_mongo_db()
         if mdb is not None:
             try:
@@ -244,6 +244,8 @@ def resolve_media_target(item_id: int):
                     item["is_series"] = doc_entry.get("is_series", 0)
                     item["channel_id"] = doc_entry.get("channel_id")
                     item["is_cartoon"] = doc_entry.get("is_cartoon", 0)
+                    if not item.get("file_size") and doc_entry.get("file_size"):
+                        item["file_size"] = doc_entry.get("file_size")
             except Exception:
                 pass
 
@@ -251,6 +253,7 @@ def resolve_media_target(item_id: int):
         return None, None, None, None, 0, "video/mp4"
 
     target_msg_id = item["target_msg_id"]
+    expected_size = int(item.get("file_size") or 0)
     candidate_peers = get_channel_peers_for_item(item)
     ch_peer = candidate_peers[0] if candidate_peers else (MOVIES_PEER if item.get("is_series") == 0 else SERIES_PEER)
     alt_peer = candidate_peers[1] if len(candidate_peers) > 1 else (SERIES_PEER if ch_peer == MOVIES_PEER else MOVIES_PEER)
@@ -264,25 +267,53 @@ def resolve_media_target(item_id: int):
     if BOT_ASYNC_LOOP is None or not telethon_bot:
         return target_msg_id, ch_peer, alt_peer, None, 0, "video/mp4"
 
+    async def _get_one_peer_doc(peer):
+        try:
+            msg = await asyncio.wait_for(telethon_bot.get_messages(peer, ids=target_msg_id), timeout=9.0)
+            if msg and msg.media and hasattr(msg.media, "document") and msg.media.document:
+                d = msg.media.document
+                return peer, d, int(getattr(d, "size", 0) or 0), d.mime_type or "video/mp4"
+        except Exception:
+            pass
+        return peer, None, 0, "video/mp4"
+
     async def fetch_document():
-        for peer in candidate_peers:
-            try:
-                msg = await telethon_bot.get_messages(peer, ids=target_msg_id)
-                if msg and msg.media and hasattr(msg.media, "document") and msg.media.document:
-                    d = msg.media.document
-                    return d, d.size, d.mime_type or "video/mp4"
-            except Exception:
-                pass
-        return None, 0, "video/mp4"
+        # Query candidate channels concurrently so slow/non-matching channels never stall stream startup
+        results = await asyncio.gather(*(_get_one_peer_doc(p) for p in candidate_peers), return_exceptions=True)
+        valid = [r for r in results if isinstance(r, tuple) and r[1] is not None and r[2] > 0]
+        if not valid:
+            return None, None, 0, "video/mp4"
+        if expected_size > 0:
+            # Prefer the channel whose document byte size matches DB metadata (guards against cross-channel msg ID collisions)
+            exact = [r for r in valid if r[2] == expected_size]
+            if exact:
+                return exact[0]
+            valid.sort(key=lambda r: abs(r[2] - expected_size))
+        return valid[0]
 
     try:
         fut = asyncio.run_coroutine_threadsafe(fetch_document(), BOT_ASYNC_LOOP)
-        doc, file_size, mime_type = fut.result(timeout=15)
+        resolved_peer, doc, file_size, mime_type = fut.result(timeout=15)
+        if resolved_peer is not None:
+            ch_peer = resolved_peer
+            resolved_cache_key = f"{getattr(ch_peer, 'channel_id', 0)}_{target_msg_id}"
+        else:
+            resolved_cache_key = cache_key
         if doc and file_size > 0:
-            set_cached_media_document(cache_key, doc, file_size, mime_type)
+            set_cached_media_document(resolved_cache_key, doc, file_size, mime_type)
+            if not item.get("channel_id") and getattr(ch_peer, "channel_id", None):
+                resolved_cid = int(f"-100{ch_peer.channel_id}")
+                def _persist_resolved_channel():
+                    try:
+                        m = database.get_mongo_db()
+                        if m is not None:
+                            m["media_items"].update_one({"id": item_id}, {"$set": {"channel_id": resolved_cid}})
+                    except Exception:
+                        pass
+                threading.Thread(target=_persist_resolved_channel, daemon=True).start()
         return target_msg_id, ch_peer, alt_peer, doc, file_size, mime_type
     except Exception as e:
-        print(f"resolve_media_target notice: {security_service.mask_secret(str(e))}", flush=True)
+        print(f"resolve_media_target notice: {security_service.mask_secret(str(e) or type(e).__name__)}", flush=True)
         return target_msg_id, ch_peer, alt_peer, None, 0, "video/mp4"
 
 

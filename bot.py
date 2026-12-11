@@ -243,7 +243,14 @@ def _load_bot_session_str():
     return ""
 
 BOT_SESSION_STR = _load_bot_session_str()
-bot = TelegramClient(StringSession(BOT_SESSION_STR), API_ID, API_HASH, connection_retries=None, retry_delay=3)
+bot = TelegramClient(
+    StringSession(BOT_SESSION_STR),
+    API_ID,
+    API_HASH,
+    connection_retries=None,
+    retry_delay=3,
+    flood_sleep_threshold=15,
+)
 
 async def safe_answer(event, *args, **kwargs):
     """Safely answers a callback query without raising QueryIdInvalidError if expired."""

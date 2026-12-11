@@ -80,14 +80,19 @@ _SPAM_TAG_PATTERNS = [
 _VIDEO_EXT_RE = re.compile(r'\.(?:mp4|mkv|avi|mov|wmv|flv|webm)\b', re.I)
 
 _QUALITY_NOISE_RE = re.compile(
-    r'\b(?:(?:2160|1080|720|480|360|240)\s*p|4k|hd|fhd|uhd|bluray|blu-ray|web-dl|webdl|webrip|hdrip|brrip|dvdrip|x264|x265|hevc|aac|h264|h265)\b',
+    r'\b(?:(?:2160|1080|720|480|360|240)\s*p|[248]k|hd\s*(?:720|1080|480|360)\s*p?|hd|fhd|uhd|bluray|blu-ray|web-dl|webdl|webrip|hdrip|bdrip|brrip|dvdrip|dvd|hdtv|web|x264|x265|hevc|aac|h264|h265|\d+\s*fps)\b',
     re.I,
 )
 
 _AR_NOISE_WORDS_RE = re.compile(
-    r'(?:^|\s)(?:مترجم(?:ة)?|مدبلج(?:ة)?|كامل(?:ة)?|اون\s*لاين|اونلاين|حصريا|حصري|نسخة\s+اصلية|جودة\s+عالية|#?الجودة|#?جودة|فلر|مصري|بالعربي)(?=\s|$)',
+    r'(?:^|\s)(?:مترجم(?:ة)?|مدبلج(?:ة)?|كامل(?:ة)?|اون\s*لاين|اونلاين|حصريا|حصري|نسخة\s+اصلية|نسخة|جودة\s+عالية|#?الجودة|#?جودة|عالية|متوسطة|منخفضة|فائقة|فلر|مصري|بالعربي)(?=\s|$)',
     re.I,
 )
+
+_IGNORED_PLACEHOLDER_TITLES = {
+    'بدون عنوان', 'فيلم', 'فلم', 'مسلسل', 'نسخة مترجمة', 'مترجم', 'مدبلج',
+    'الرومنسيه', 'الرومانسية', 'الاكشن والكوميديا', 'اكشن', 'دراما', 'رعب', 'كوميديا',
+}
 
 _LEADING_LABEL_RE = re.compile(
     r'^(?:فيلم|فلم|مسلسل|سلسلة|انمي|أنمي|كرتون|مشاهدة|تحميل|watch|stream|download)\s*(?:كوري|تركي|أجنبي|اجنبي|عربي|هندي|كرتون|أنمي|انمي)?\s*[:\-–—]?\s*',
@@ -178,6 +183,8 @@ COMMON_FRANCHISE_MAP = {
     'جوكر': 'Joker',
     'الجوكر': 'Joker',
     'جون ويك': 'John Wick',
+    'بلو لوك ناغي': 'Blue Lock: Episode Nagi',
+    'بلو لوك': 'Blue Lock',
     'ماتريكس': 'The Matrix',
     'الماتريكس': 'The Matrix',
     'ترمينيتور': 'The Terminator',
@@ -310,9 +317,14 @@ def clean_movie_search_title(raw_title: str) -> str:
     )
     text = re.sub(r'\b(?:Part|Season|Vol|Chapter)\s+[0-9ivx]+\b', ' ', text, flags=re.I)
     text = re.sub(r'\bS\d{1,2}\s*E\d{1,2}\b', ' ', text, flags=re.I)
+    # Strip trailing standalone resolution numbers (e.g. "Legally Blonde (2001) - 720") when real title precedes them
+    text = re.sub(r'(?<=\S)\s*[\-–|]?\s*\b(?:2160|1080|720|480|360|240)\b\s*$', '', text)
+    text = re.sub(r'\bm\s+a\.?chine\b', 'Machine', text, flags=re.I)
     text = re.sub(r'[\|\-:]+', ' ', text)
     text = re.sub(r'\s+', ' ', text).strip()
-    if re.fullmatch(r'\d+', text) and text not in {'1917', '1984', '2012', '2001', '1900', '1408'}:
+    if text.lower() in _IGNORED_PLACEHOLDER_TITLES or re.fullmatch(r'[\[\(〖【\s]*(?:نسخة\s*مترجمة|بدون\s*عنوان)[\]\)〗】\s]*', text):
+        return ""
+    if re.fullmatch(r'\d+', text) and text not in {'1917', '1984', '2012', '2001', '1900', '1408', '300', '21'}:
         return ""
     return text
 
@@ -386,6 +398,9 @@ def generate_candidate_queries(raw_title: str) -> list:
         return []
 
     candidates = [clean_q]
+    # Also try stripping trailing " 1" for part-1 titles (e.g. "Extraction 1" -> "Extraction", "Chucky 1" -> "Chucky")
+    if re.search(r'\s+1$', clean_q):
+        candidates.append(re.sub(r'\s+1$', '', clean_q).strip())
 
     # Preserve sequel digit if clean_movie_search_title kept it or if raw_title had Arabic part
     part_num = extract_part_number(display_clean or raw_title)
@@ -557,6 +572,31 @@ def _score_tmdb_candidate(
         year_diff = None
 
     sim = _title_similarity(query_variants, cand, is_series=is_series)
+    # Allow iconic prefix/franchise matches when exact release year & high TMDB vote count corroborate it
+    # (e.g. "Dr Strangelove (1964)" -> "Dr. Strangelove or: How I Learned...", "The Hobbit 3 (2014)" -> "The Hobbit: Battle...")
+    votes = int(cand.get('vote_count') or 0)
+    prefix_corroborated = False
+    if sim < 0.52 and year_diff == 0 and votes >= 150:
+        for q in query_variants:
+            qn_words = [w for w in _norm_compare_text(q).split() if not w.isdigit()]
+            for ct in (title_a, title_b):
+                cn_words = [w for w in _norm_compare_text(ct).split() if not w.isdigit()]
+                if not qn_words or not cn_words:
+                    continue
+                if len(qn_words) >= 2 and cn_words[:len(qn_words)] == qn_words:
+                    prefix_corroborated = True
+                    break
+                if qn_words[0] == cn_words[0] and len(qn_words[0]) >= 4 and set(qn_words).issubset(set(cn_words)):
+                    prefix_corroborated = True
+                    break
+                if len(cn_words) <= len(qn_words) and cn_words == qn_words[:len(cn_words)] and len(cn_words[0]) >= 4:
+                    prefix_corroborated = True
+                    break
+            if prefix_corroborated:
+                break
+        if prefix_corroborated:
+            sim = max(sim, 0.72)
+
     if sim < 0.52:
         return -1.0
 
@@ -573,6 +613,8 @@ def _score_tmdb_candidate(
     if expected_part >= 2:
         if cand_part == expected_part:
             score += 20.0
+        elif year_diff == 0 and (prefix_corroborated or votes >= 500):
+            score += 10.0
         elif year_diff == 0:
             score += 5.0
         else:
@@ -592,7 +634,6 @@ def _score_tmdb_candidate(
             score -= 18.0
 
     # Popularity/vote tie-breaker (bounded so obscure 1937 films don't beat main works, nor vice versa)
-    votes = int(cand.get('vote_count') or 0)
     if votes >= 50:
         score += min(8.0, votes / 500.0)
     elif votes <= 2 and sim < 0.92:
@@ -770,7 +811,20 @@ def verify_tmdb_title_match(raw_title: str, tmdb_doc: dict, is_series: bool = Fa
         'original_name': tmdb_doc.get('original_name') or tmdb_doc.get('clean_title') or '',
     }
     sim = _title_similarity(variants, cand_doc, is_series=is_series)
-    return sim >= 0.45
+    if sim >= 0.45:
+        return True
+    # Allow corroborated prefix matches (e.g. "Dr Strangelove" in "Dr. Strangelove or: ...", "Goal The Dream Begins" in "Goal!")
+    for q in variants:
+        qw = [w for w in _norm_compare_text(q).split() if not w.isdigit()]
+        if not qw:
+            continue
+        for ct in cand_doc.values():
+            cw = [w for w in _norm_compare_text(ct).split() if not w.isdigit()]
+            if not cw:
+                continue
+            if (len(qw) >= 2 and cw[:len(qw)] == qw) or (len(cw[0]) >= 4 and cw == qw[:len(cw)]):
+                return True
+    return False
 
 
 def fetch_tmdb_by_id(

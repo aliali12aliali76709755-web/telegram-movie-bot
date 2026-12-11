@@ -1150,10 +1150,11 @@
     video.load();
     video.onloadedmetadata = () => {
       if (playSeq !== state.playbackSeq) return;
-      if (video.duration > 0) {
-        document.getElementById("playerDurTime").textContent = formatTime(video.duration);
+      const finDur = getFiniteDuration(video);
+      if (finDur > 0) {
+        document.getElementById("playerDurTime").textContent = formatTime(finDur);
       }
-      if (resumeAtSec > 5 && video.duration && resumeAtSec < video.duration - 10) {
+      if (resumeAtSec > 5 && finDur > 0 && resumeAtSec < finDur - 10) {
         video.currentTime = resumeAtSec;
       }
     };
@@ -1205,7 +1206,7 @@
         body: {
           media_id: state.currentPlayingMediaId,
           position_sec: Math.floor(video.currentTime),
-          duration_sec: Math.floor(video.duration || 0),
+          duration_sec: Math.floor(getFiniteDuration(video)),
         },
       });
     } catch (_) {}
@@ -1216,6 +1217,10 @@
     document.getElementById("playerPauseSvg")?.classList.toggle("hidden", !isPlaying);
     document.getElementById("playerCenterPlaySvg")?.classList.toggle("hidden", isPlaying);
     document.getElementById("playerCenterPauseSvg")?.classList.toggle("hidden", !isPlaying);
+  }
+
+  function getFiniteDuration(video) {
+    return video && Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
   }
 
   function clearPlayerFullscreenClasses() {
@@ -1318,19 +1323,21 @@
     }
 
     video.addEventListener("progress", () => {
-      if (video.duration > 0 && video.buffered.length > 0) {
+      const finDur = getFiniteDuration(video);
+      if (finDur > 0 && video.buffered.length > 0) {
         const end = video.buffered.end(video.buffered.length - 1);
-        const pct = Math.min(100, (end / video.duration) * 100);
+        const pct = Math.min(100, (end / finDur) * 100);
         const buf = document.getElementById("playerBufferBar");
         if (buf) buf.style.width = `${pct.toFixed(2)}%`;
       }
     });
 
     video.addEventListener("timeupdate", () => {
-      if (video.duration > 0 && !state.isSeeking) {
-        updateScrubUi(video.currentTime / video.duration, video.duration, false);
+      const finDur = getFiniteDuration(video);
+      if (finDur > 0 && !state.isSeeking) {
+        updateScrubUi(video.currentTime / finDur, finDur, false);
         document.getElementById("playerCurTime").textContent = formatTime(video.currentTime);
-        document.getElementById("playerDurTime").textContent = formatTime(video.duration);
+        document.getElementById("playerDurTime").textContent = formatTime(finDur);
         if (Date.now() - state.lastProgressSaveTs > 8000) {
           saveWatchProgressNow();
         }
@@ -1423,7 +1430,7 @@
         try { scrubEl.setPointerCapture(e.pointerId); } catch (_) {}
         const pctNorm = pctFromPointer(e.clientX, e.clientY);
         state.pendingSeekPct = pctNorm;
-        const dur = video.duration || 0;
+        const dur = getFiniteDuration(video);
         updateScrubUi(pctNorm, dur, dur > 0);
         if (dur > 0) {
           document.getElementById("playerCurTime").textContent = formatTime(pctNorm * dur);
@@ -1432,7 +1439,7 @@
       });
 
       scrubEl.addEventListener("pointermove", (e) => {
-        const dur = video.duration || 0;
+        const dur = getFiniteDuration(video);
         if (state.isSeeking) {
           const pctNorm = pctFromPointer(e.clientX, e.clientY);
           state.pendingSeekPct = pctNorm;
@@ -1452,12 +1459,14 @@
         if (!state.isSeeking) return;
         state.isSeeking = false;
         scrubWrap?.classList.remove("is-seeking");
-        const dur = video.duration || 0;
+        const dur = getFiniteDuration(video);
         if (dur > 0 && state.pendingSeekPct !== null) {
           const targetTime = state.pendingSeekPct * dur;
-          video.currentTime = targetTime;
-          updateScrubUi(state.pendingSeekPct, dur, false);
-          document.getElementById("playerCurTime").textContent = formatTime(targetTime);
+          if (Number.isFinite(targetTime)) {
+            video.currentTime = targetTime;
+            updateScrubUi(state.pendingSeekPct, dur, false);
+            document.getElementById("playerCurTime").textContent = formatTime(targetTime);
+          }
         } else {
           seekTip?.classList.add("hidden");
         }
@@ -1474,12 +1483,15 @@
 
     if (seekInput) {
       seekInput.addEventListener("change", (e) => {
-        if (!state.isSeeking && video.duration > 0) {
+        const finDur = getFiniteDuration(video);
+        if (!state.isSeeking && finDur > 0) {
           const pctNorm = Math.max(0, Math.min(1, (parseFloat(e.target.value) || 0) / 1000));
-          const targetTime = pctNorm * video.duration;
-          video.currentTime = targetTime;
-          updateScrubUi(pctNorm, video.duration, false);
-          document.getElementById("playerCurTime").textContent = formatTime(targetTime);
+          const targetTime = pctNorm * finDur;
+          if (Number.isFinite(targetTime)) {
+            video.currentTime = targetTime;
+            updateScrubUi(pctNorm, finDur, false);
+            document.getElementById("playerCurTime").textContent = formatTime(targetTime);
+          }
         }
       });
     }
@@ -1501,7 +1513,8 @@
     });
     document.getElementById("playerForwardBtn")?.addEventListener("click", (e) => {
       e.stopPropagation();
-      video.currentTime = Math.min(video.duration || 0, video.currentTime + 10);
+      const finDur = getFiniteDuration(video);
+      video.currentTime = finDur > 0 ? Math.min(finDur, (video.currentTime || 0) + 10) : (video.currentTime || 0) + 10;
       showPlayerControls(true);
     });
     document.getElementById("playerSpeedBtn")?.addEventListener("click", (e) => {
