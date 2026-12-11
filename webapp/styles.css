@@ -499,11 +499,15 @@ input[type='range'].player-scrubber {
   object-fit: contain !important;
 }
 
-/* Modal Enter Transition */
+/* Modal Enter Transition (no 'forwards' transform retention so fixed fullscreen escapes .modal-panel cleanly) */
+body.player-fullscreen-active .modal-panel {
+  animation: none !important;
+  transform: none !important;
+}
 @keyframes modalFadeUp {
   from { opacity: 0; transform: translateY(16px); }
-  to { opacity: 1; transform: translateY(0); }
+  to { opacity: 1; transform: none; }
 }
 .modal-panel {
-  animation: modalFadeUp 0.22s ease-out forwards;
+  animation: modalFadeUp 0.22s ease-out;
 }

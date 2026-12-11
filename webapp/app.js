@@ -1135,6 +1135,9 @@
 
     const playSeq = ++state.playbackSeq;
     state.currentPlayingMediaId = Number(mediaId);
+    state.currentStreamUrl = null;
+    state.triedMpegts = false;
+    destroyMpegtsPlayer();
     const res = await apiFetch(`/api/media/${Number(mediaId)}/stream-url`);
     if (playSeq !== state.playbackSeq) return;
     if (!res.ok || !res.data.stream_url) {
@@ -1146,6 +1149,7 @@
       return;
     }
 
+    state.currentStreamUrl = res.data.stream_url;
     video.src = res.data.stream_url;
     video.load();
     video.onloadedmetadata = () => {
@@ -1175,12 +1179,25 @@
     wrapper.scrollIntoView({ behavior: "smooth", block: "nearest" });
   }
 
+  function destroyMpegtsPlayer() {
+    if (state.mpegtsPlayer) {
+      try { state.mpegtsPlayer.pause(); } catch (_) {}
+      try { state.mpegtsPlayer.unload(); } catch (_) {}
+      try { state.mpegtsPlayer.detachMediaElement(); } catch (_) {}
+      try { state.mpegtsPlayer.destroy(); } catch (_) {}
+      state.mpegtsPlayer = null;
+    }
+  }
+
   function stopPlayer() {
     state.playbackSeq++;
     state.isSeeking = false;
     state.pendingSeekPct = null;
+    state.currentStreamUrl = null;
+    state.triedMpegts = false;
     clearControlsHideTimer();
     saveWatchProgressNow();
+    destroyMpegtsPlayer();
     const wrapper = document.getElementById("modalPlayerWrapper");
     const video = document.getElementById("modalVideoPlayer");
     if (video) {
@@ -1228,7 +1245,7 @@
     if (wrap) {
       wrap.classList.remove("player-app-fullscreen", "player-app-landscape");
     }
-    document.body.classList.remove("overflow-hidden");
+    document.body.classList.remove("overflow-hidden", "player-fullscreen-active");
     try {
       if (screen.orientation && typeof screen.orientation.unlock === "function") {
         screen.orientation.unlock();
@@ -1258,12 +1275,30 @@
       try { tg.requestFullscreen(); } catch (_) {}
     }
 
+    const isPortrait = window.innerHeight > window.innerWidth;
+    if (isPortrait) {
+      if (wrap.requestFullscreen && screen.orientation && typeof screen.orientation.lock === "function") {
+        try {
+          await wrap.requestFullscreen();
+          await screen.orientation.lock("landscape");
+          if (window.innerWidth >= window.innerHeight) {
+            return;
+          }
+          await document.exitFullscreen().catch(() => {});
+        } catch (_) {
+          if (document.fullscreenElement) {
+            try { await document.exitFullscreen(); } catch (__) {}
+          }
+        }
+      }
+      wrap.classList.add("player-app-landscape");
+      document.body.classList.add("overflow-hidden", "player-fullscreen-active");
+      return;
+    }
+
     if (wrap.requestFullscreen) {
       try {
         await wrap.requestFullscreen();
-        if (screen.orientation && typeof screen.orientation.lock === "function") {
-          await screen.orientation.lock("landscape").catch(() => {});
-        }
         return;
       } catch (_) {}
     } else if (wrap.webkitRequestFullscreen) {
@@ -1273,13 +1308,8 @@
       } catch (_) {}
     }
 
-    const isPortrait = window.innerHeight > window.innerWidth;
-    if (isPortrait) {
-      wrap.classList.add("player-app-landscape");
-    } else {
-      wrap.classList.add("player-app-fullscreen");
-    }
-    document.body.classList.add("overflow-hidden");
+    wrap.classList.add("player-app-fullscreen");
+    document.body.classList.add("overflow-hidden", "player-fullscreen-active");
   }
 
   function bindPlayerEvents() {
@@ -1366,6 +1396,41 @@
       showPlayerControls(false);
     });
     video.addEventListener("error", () => {
+      if (!state.currentPlayingMediaId) return;
+      const errCode = video.error ? video.error.code : 0;
+      if (
+        (errCode === 3 || errCode === 4) &&
+        !state.triedMpegts &&
+        state.currentStreamUrl &&
+        window.mpegts &&
+        typeof window.mpegts.isSupported === "function" &&
+        window.mpegts.isSupported()
+      ) {
+        state.triedMpegts = true;
+        const seqNow = state.playbackSeq;
+        spinner?.classList.remove("hidden");
+        try {
+          destroyMpegtsPlayer();
+          video.removeAttribute("src");
+          const player = window.mpegts.createPlayer(
+            { type: "mpegts", isLive: false, url: state.currentStreamUrl },
+            { enableWorker: false, lazyLoad: true, lazyLoadMaxDuration: 60 }
+          );
+          state.mpegtsPlayer = player;
+          player.on(window.mpegts.Events.ERROR, () => {
+            if (seqNow !== state.playbackSeq) return;
+            spinner?.classList.add("hidden");
+            showPlayerControls(false);
+            document.getElementById("playerErrorOverlay")?.classList.remove("hidden");
+            document.getElementById("playerErrorMsg").textContent = "تعذر تشغيل مصدر الفيديو أو انقطع الاتصال.";
+          });
+          player.attachMediaElement(video);
+          player.load();
+          const mp = video.play();
+          if (mp && typeof mp.catch === "function") mp.catch(() => {});
+          return;
+        } catch (_) {}
+      }
       spinner?.classList.add("hidden");
       showPlayerControls(false);
       document.getElementById("playerErrorOverlay")?.classList.remove("hidden");
