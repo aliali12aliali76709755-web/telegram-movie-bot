@@ -1591,6 +1591,13 @@ def _normalize_media_doc(row: dict) -> dict:
     else:
         display_title = clean_display_title(raw_title) or raw_title.strip() or "بدون عنوان"
 
+    ar_title = (row.get('arabic_title') or "").strip()
+    if not is_series and ar_title and re.search(r'[A-Za-z]', display_title) and re.search(r'[\u0600-\u06FF]', display_title):
+        stripped_mixed = display_title.replace(ar_title, ' ').strip(' -|:.,()[]')
+        stripped_mixed = re.sub(r'\s+', ' ', stripped_mixed).strip()
+        if re.search(r'[A-Za-z]{2,}', stripped_mixed):
+            display_title = stripped_mixed
+
     channel_id = row.get('channel_id') or get_channel_for_item(row)
     raw_desc = row.get('description') or row.get('full_synopsis') or ""
     en_desc = clean_description_display(row.get('english_description') or "")
@@ -1599,7 +1606,7 @@ def _normalize_media_doc(row: dict) -> dict:
     return {
         "id": row.get('id'),
         "title": display_title,
-        "arabic_title": (row.get('arabic_title') or "").strip(),
+        "arabic_title": ar_title,
         "poster_url": row.get('poster_url') or "",
         "backdrop_url": row.get('backdrop_url') or "",
         "description": full_synopsis,

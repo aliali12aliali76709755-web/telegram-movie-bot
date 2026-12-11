@@ -11,6 +11,7 @@ if REPO not in sys.path:
     sys.path.insert(0, REPO)
 
 import database
+import main
 import metadata_enricher
 
 
@@ -169,6 +170,82 @@ class TestDedupAndFixes(unittest.TestCase):
         self.assertTrue(os.path.isfile(os.path.join(REPO, "webapp", "bot-logo.jpg")))
         for removed in ("custom_cover.jpg", "custom_thumb_320.jpg", "thumb_1368.jpg", "thumb_1445.jpg"):
             self.assertFalse(os.path.exists(os.path.join(REPO, removed)), f"{removed} should be removed")
+
+    def test_cap_streaming_range_windows(self):
+        # Initial moov/header fetch from 0 capped at 2MB for smooth playback on slow mobile
+        self.assertEqual(
+            main.cap_streaming_range("bytes=0-", 0, 800_000_000, is_download=False),
+            2 * 1024 * 1024 - 1,
+        )
+        # Ongoing open-ended range capped at 4MB chunk window
+        self.assertEqual(
+            main.cap_streaming_range("bytes=1048576-", 1048576, 800_000_000, is_download=False),
+            1048576 + 4 * 1024 * 1024 - 1,
+        )
+        # Explicit bounded range or download=1 stays uncapped
+        self.assertEqual(
+            main.cap_streaming_range("bytes=0-1000", 0, 1000, is_download=False),
+            1000,
+        )
+        self.assertEqual(
+            main.cap_streaming_range("bytes=0-", 0, 800_000_000, is_download=True),
+            800_000_000,
+        )
+
+    def test_normalize_media_doc_separates_mixed_ar_en_title(self):
+        norm = database._normalize_media_doc({
+            "id": 42,
+            "is_series": 0,
+            "title": "Swapped في كل جسد حكاية",
+            "clean_title": "Swapped في كل جسد حكاية",
+            "arabic_title": "في كل جسد حكاية",
+        })
+        self.assertEqual(norm["title"], "Swapped")
+        self.assertEqual(norm["arabic_title"], "في كل جسد حكاية")
+
+    def test_fetch_tmdb_by_id_prefers_original_non_arabic_poster(self):
+        ar_payload = {
+            "id": 1184918,
+            "title": "الروبوت البري",
+            "original_title": "The Wild Robot",
+            "original_language": "en",
+            "poster_path": "/ar_poster.jpg",
+            "backdrop_path": "/bg.jpg",
+            "overview": "وصف الفيلم",
+            "release_date": "2024-09-12",
+            "genres": [{"id": 16, "name": "رسوم متحركة"}],
+            "vote_average": 8.3,
+            "vote_count": 5000,
+            "credits": {"cast": [], "crew": []},
+        }
+        en_payload = {
+            "id": 1184918,
+            "title": "The Wild Robot",
+            "original_title": "The Wild Robot",
+            "original_language": "en",
+            "poster_path": "/en_orig_poster.jpg",
+            "backdrop_path": "/bg.jpg",
+            "overview": "English overview",
+            "release_date": "2024-09-12",
+            "images": {
+                "posters": [
+                    {"iso_639_1": "ar", "file_path": "/ar_poster.jpg", "vote_average": 9.9, "vote_count": 20},
+                    {"iso_639_1": "en", "file_path": "/en_orig_poster.jpg", "vote_average": 6.5, "vote_count": 4},
+                ]
+            },
+            "credits": {"cast": [], "crew": []},
+        }
+
+        def fake_get(url, timeout=8):
+            return en_payload if "language=en-US" in url else ar_payload
+
+        with patch.object(metadata_enricher, "get_tmdb_key", return_value="dummykey"), \
+             patch.object(metadata_enricher, "_tmdb_get_json", side_effect=fake_get):
+            meta = metadata_enricher.fetch_tmdb_by_id(1184918, is_series=False)
+            self.assertIsNotNone(meta)
+            self.assertTrue(meta["poster_url"].endswith("/en_orig_poster.jpg"), f"Got {meta['poster_url']}")
+            self.assertEqual(meta["clean_title"], "The Wild Robot")
+            self.assertEqual(meta["arabic_title"], "الروبوت البري")
 
 
 if __name__ == "__main__":

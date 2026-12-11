@@ -80,7 +80,7 @@ _SPAM_TAG_PATTERNS = [
 _VIDEO_EXT_RE = re.compile(r'\.(?:mp4|mkv|avi|mov|wmv|flv|webm)\b', re.I)
 
 _QUALITY_NOISE_RE = re.compile(
-    r'\b(?:1080p|720p|480p|360p|240p|4k|2160p|hd|fhd|uhd|bluray|blu-ray|web-dl|webdl|webrip|hdrip|brrip|dvdrip|x264|x265|hevc|aac|h264|h265)\b',
+    r'\b(?:(?:2160|1080|720|480|360|240)\s*p|4k|hd|fhd|uhd|bluray|blu-ray|web-dl|webdl|webrip|hdrip|brrip|dvdrip|x264|x265|hevc|aac|h264|h265)\b',
     re.I,
 )
 
@@ -801,7 +801,7 @@ def fetch_tmdb_by_id(
 
     try:
         en_details = _tmdb_get_json(
-            f"https://api.themoviedb.org/3/{endpoint}/{int(tmdb_id)}?api_key={key}&language=en-US&append_to_response={append_credits}",
+            f"https://api.themoviedb.org/3/{endpoint}/{int(tmdb_id)}?api_key={key}&language=en-US&append_to_response={append_credits},images&include_image_language=en,null,ja,ko,tr,hi,zh,fr,es,de,it,ru,ar",
             timeout=8,
         )
     except Exception:
@@ -843,8 +843,41 @@ def fetch_tmdb_by_id(
     en_overview = clean_description_text(en_details.get('overview') or '')
     final_overview = ar_overview if ar_overview else en_overview
 
-    poster_path = details.get('poster_path') or en_details.get('poster_path') or best_match.get('poster_path')
-    backdrop_path = details.get('backdrop_path') or en_details.get('backdrop_path') or best_match.get('backdrop_path')
+    orig_lang = (en_details.get('original_language') or details.get('original_language') or '').strip().lower()
+
+    def _select_original_poster_path() -> str:
+        posters_pool = (en_details.get('images') or {}).get('posters') or []
+        if posters_pool and isinstance(posters_pool, list):
+            def _poster_rank(p: dict) -> tuple:
+                iso = (p.get('iso_639_1') or '').strip().lower()
+                votes = float(p.get('vote_average') or 0)
+                cnt = int(p.get('vote_count') or 0)
+                if orig_lang == 'ar':
+                    lang_pri = 4 if iso == 'ar' else (3 if iso in ('', 'null') else (2 if iso == 'en' else 1))
+                else:
+                    # Strictly prefer original / English / textless posters; push Arabic localized posters to last resort
+                    if iso and orig_lang and iso == orig_lang:
+                        lang_pri = 4
+                    elif iso == 'en':
+                        lang_pri = 3
+                    elif not iso:
+                        lang_pri = 2
+                    elif iso == 'ar':
+                        lang_pri = 0
+                    else:
+                        lang_pri = 1
+                return (lang_pri, cnt > 0, votes, cnt)
+
+            best_p = max(posters_pool, key=_poster_rank)
+            if best_p.get('file_path'):
+                return best_p['file_path']
+
+        if orig_lang == 'ar':
+            return details.get('poster_path') or en_details.get('poster_path') or best_match.get('poster_path') or ''
+        return en_details.get('poster_path') or details.get('poster_path') or best_match.get('poster_path') or ''
+
+    poster_path = _select_original_poster_path()
+    backdrop_path = en_details.get('backdrop_path') or details.get('backdrop_path') or best_match.get('backdrop_path')
     poster_url = f"{TMDB_IMAGE_BASE_POSTER}{poster_path}" if poster_path and str(poster_path).startswith('/') else ""
     backdrop_url = f"{TMDB_IMAGE_BASE_BACKDROP}{backdrop_path}" if backdrop_path and str(backdrop_path).startswith('/') else ""
 

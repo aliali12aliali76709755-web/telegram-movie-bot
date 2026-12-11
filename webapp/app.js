@@ -61,6 +61,27 @@
     return s;
   }
 
+  function hasLatinText(str) {
+    return /[A-Za-z]/.test(str || "");
+  }
+
+  function resolveBilingualTitles(m) {
+    const t = cleanDisplayTitle(m?.title || m?.series_title || "");
+    const ar = cleanDisplayTitle(m?.arabic_title || "");
+    let primary = t || ar || "بدون عنوان";
+    let secondary = "";
+    if (ar && hasLatinText(t) && ar.toLowerCase() !== t.toLowerCase()) {
+      primary = t;
+      secondary = ar;
+    } else if (hasLatinText(ar) && !hasLatinText(t) && t) {
+      primary = ar;
+      secondary = t;
+    } else if (ar && ar !== primary) {
+      secondary = ar;
+    }
+    return { primary, secondary };
+  }
+
   function dedupeMediaList(items) {
     if (!Array.isArray(items)) return [];
     const out = [];
@@ -203,6 +224,35 @@
   // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
   // 1. TELEGRAM WEBAPP INIT & SERVER AUTH
   // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  function lockToTelegramOnly(reason = "") {
+    state.user = null;
+    state.sessionToken = null;
+    state.authChecked = true;
+    document.getElementById("appHeader")?.classList.add("hidden");
+    document.getElementById("appMain")?.classList.add("hidden");
+    document.getElementById("bottomDock")?.classList.add("hidden");
+    document.getElementById("movieModal")?.classList.add("hidden");
+    const gate = document.getElementById("telegramOnlyGate");
+    if (gate) {
+      gate.classList.remove("hidden");
+      gate.classList.add("flex");
+      const reasonEl = document.getElementById("telegramOnlyGateReason");
+      if (reasonEl && reason) reasonEl.textContent = reason;
+    }
+    return false;
+  }
+
+  function unlockTelegramApp() {
+    const gate = document.getElementById("telegramOnlyGate");
+    if (gate) {
+      gate.classList.add("hidden");
+      gate.classList.remove("flex");
+    }
+    document.getElementById("appHeader")?.classList.remove("hidden");
+    document.getElementById("appMain")?.classList.remove("hidden");
+    document.getElementById("bottomDock")?.classList.remove("hidden");
+  }
+
   async function initTelegramAndAuth() {
     if (tg) {
       try {
@@ -224,54 +274,32 @@
     }
 
     const initData = tg && tg.initData ? tg.initData : "";
-    if (initData) {
-      try {
-        const res = await apiFetch("/api/auth/telegram", {
-          method: "POST",
-          body: { init_data: initData },
-        });
-        if (res.ok && res.data.status === "success") {
-          state.sessionToken = res.data.token;
-          state.user = res.data.user;
-          state.preferences = res.data.preferences || state.preferences;
-          state.libraryIds = res.data.library_ids || state.libraryIds;
-          state.authChecked = true;
-          handleDeepLink(res.data.start_param);
-          renderAccountView();
-          loadContinueWatchingHome();
-          loadNotifications();
-          return;
-        }
-      } catch (_) {
-        showNotice("تعذر الاتصال بالخادم للتحقق من الجلسة", "إعادة المحاولة", () => location.reload());
-      }
-    } else {
-      // Check if an existing HttpOnly session cookie exists
-      try {
-        const meRes = await apiFetch("/api/auth/me");
-        if (meRes.ok && meRes.data.status === "success") {
-          state.user = meRes.data.user;
-          state.preferences = meRes.data.preferences || state.preferences;
-          state.libraryIds = meRes.data.library_ids || state.libraryIds;
-          state.authChecked = true;
-          handleDeepLink("");
-          renderAccountView();
-          loadContinueWatchingHome();
-          loadNotifications();
-          return;
-        }
-      } catch (_) {}
-
-      showNotice(
-        "أنت تتصفح في وضع المعاينة. افتح التطبيق من داخل تليجرام لتفعيل المشاهدة ومزامنة مكتبتك.",
-        "فتح البوت",
-        () => window.open("https://t.me/zxeeabot", "_blank")
-      );
+    if (!initData) {
+      return lockToTelegramOnly("افتح التطبيق المصغر من داخل بوت تليجرام فقط — التصفح والمشاهدة خارج تليجرام غير متاحين.");
     }
 
-    state.authChecked = true;
-    handleDeepLink("");
-    renderAccountView();
+    try {
+      const res = await apiFetch("/api/auth/telegram", {
+        method: "POST",
+        body: { init_data: initData },
+      });
+      if (res.ok && res.data.status === "success") {
+        state.sessionToken = res.data.token;
+        state.user = res.data.user;
+        state.preferences = res.data.preferences || state.preferences;
+        state.libraryIds = res.data.library_ids || state.libraryIds;
+        state.authChecked = true;
+        unlockTelegramApp();
+        handleDeepLink(res.data.start_param);
+        renderAccountView();
+        loadContinueWatchingHome();
+        loadNotifications();
+        return true;
+      }
+      return lockToTelegramOnly(res.data?.message || "تعذر التحقق من جلسة تليجرام. أعد فتح التطبيق من داخل البوت.");
+    } catch (_) {
+      return lockToTelegramOnly("تعذر الاتصال بالخادم للتحقق من جلسة تليجرام. حاول مرة أخرى من داخل البوت.");
+    }
   }
 
   function handleDeepLink(startParam) {
@@ -309,8 +337,9 @@
       else tg.BackButton.show();
     }
 
-    if (viewName === "explore" && state.explore.items.length === 0) {
-      loadExploreMovies(true);
+    if (viewName === "explore") {
+      if (state.explore.items.length === 0) loadExploreMovies(true);
+      else setTimeout(() => checkExploreSentinelTrigger(), 80);
     } else if (viewName === "library") {
       loadLibraryView();
     } else if (viewName === "account") {
@@ -328,8 +357,9 @@
   // 3. SHARED CARD RENDERER (SAFE HTML ESCAPED)
   // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
   function buildMediaCardHtml(m, compact = false) {
-    const rawTitle = cleanDisplayTitle(m.arabic_title) || cleanDisplayTitle(m.title) || "بدون عنوان";
-    const title = escapeHtml(rawTitle);
+    const { primary, secondary } = resolveBilingualTitles(m);
+    const title = escapeHtml(primary);
+    const arSub = secondary ? escapeHtml(secondary) : "";
     const poster = safeUrl(m.poster_url || m.backdrop_url);
     const isSeries = Number(m.is_series) === 1;
     const widthCls = compact ? "w-32 sm:w-40 shrink-0" : "w-full";
@@ -347,7 +377,7 @@
       : `<svg class="h-7 w-7 text-zinc-500 mb-1" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="20" height="20" rx="2.18" ry="2.18"/><line x1="7" y1="2" x2="7" y2="22"/><line x1="17" y1="2" x2="17" y2="22"/><line x1="2" y1="12" x2="22" y2="12"/><line x1="2" y1="7" x2="7" y2="7"/><line x1="2" y1="17" x2="7" y2="17"/><line x1="17" y1="17" x2="22" y2="17"/><line x1="17" y1="7" x2="22" y2="7"/></svg>`;
 
     return `
-      <div role="button" tabindex="0" data-media-id="${Number(m.id)}" class="media-card ${widthCls} cursor-pointer space-y-1.5 text-right">
+      <div role="button" tabindex="0" data-media-id="${Number(m.id)}" class="media-card ${widthCls} cursor-pointer space-y-1 text-right">
         <div class="media-poster-frame">
           ${poster ? `<img src="${escapeHtml(poster)}" alt="${title}" loading="lazy" decoding="async" class="h-full w-full object-cover" onerror="this.style.display='none'">` : ""}
           <div class="absolute inset-0 -z-10 flex flex-col items-center justify-center p-2 text-center bg-elevated">
@@ -361,7 +391,8 @@
           ${progressBar}
         </div>
         <h3 class="text-xs font-bold text-white line-clamp-1">${title}</h3>
-        ${metaSub ? `<p class="text-[10px] text-zinc-400 ltr-num text-right">${metaSub}</p>` : ""}
+        ${arSub ? `<p class="text-[11px] font-semibold text-zinc-400 line-clamp-1">${arSub}</p>` : ""}
+        ${metaSub ? `<p class="text-[10px] text-zinc-500 ltr-num text-right">${metaSub}</p>` : ""}
       </div>
     `;
   }
@@ -440,7 +471,9 @@
     if (nextBtn) nextBtn.classList.toggle("sm:flex", multi);
 
     slides.innerHTML = state.featured.map((m, idx) => {
-      const title = escapeHtml(cleanDisplayTitle(m.arabic_title) || cleanDisplayTitle(m.title) || "عمل مميز");
+      const { primary, secondary } = resolveBilingualTitles(m);
+      const title = escapeHtml(primary || "عمل مميز");
+      const arSub = secondary ? escapeHtml(secondary) : "";
       const bg = safeUrl(m.backdrop_url || m.poster_url);
       const desc = escapeHtml(cleanDisplayDescription(m.description || ""));
       return `
@@ -454,6 +487,7 @@
               ${m.release_year ? `<span class="ltr-num text-zinc-300 font-semibold">${escapeHtml(m.release_year)}</span>` : ""}
             </div>
             <h2 class="text-xl sm:text-3xl font-black text-white leading-tight line-clamp-2">${title}</h2>
+            ${arSub ? `<p class="text-xs sm:text-sm font-semibold text-zinc-300 line-clamp-1">${arSub}</p>` : ""}
             ${desc ? `<p class="text-xs sm:text-sm text-zinc-300 line-clamp-2 max-w-xl">${desc}</p>` : ""}
             <div class="pt-1 flex items-center gap-2.5">
               <button type="button" data-hero-play="${Number(m.id)}" class="btn-primary flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs">
@@ -545,7 +579,10 @@
     state.explore.loading = true;
     const grid = document.getElementById("exploreGrid");
     const empty = document.getElementById("exploreEmptyState");
-    const loadMoreBtn = document.getElementById("exploreLoadMoreBtn");
+    const spinner = document.getElementById("exploreInfiniteSpinner");
+    const endMsg = document.getElementById("exploreEndMsg");
+    spinner?.classList.remove("hidden");
+    endMsg?.classList.add("hidden");
 
     if (reset && grid) {
       grid.innerHTML = Array.from({ length: 12 }).map(() => `<div class="skeleton aspect-[2/3] rounded-xl"></div>`).join("");
@@ -596,8 +633,10 @@
             }
           }
         }
-        if (loadMoreBtn) {
-          loadMoreBtn.classList.toggle("hidden", !state.explore.hasMore);
+        if (!state.explore.hasMore && state.explore.items.length > 0) {
+          endMsg?.classList.remove("hidden");
+        } else {
+          endMsg?.classList.add("hidden");
         }
       } else {
         throw new Error(res.data.message || "Error");
@@ -615,8 +654,35 @@
     } finally {
       if (mySeq === state.explore.reqSeq) {
         state.explore.loading = false;
+        spinner?.classList.add("hidden");
+        setTimeout(() => checkExploreSentinelTrigger(), 60);
       }
     }
+  }
+
+  function checkExploreSentinelTrigger() {
+    if (state.view !== "explore" || state.explore.loading || !state.explore.hasMore) return;
+    const sentinel = document.getElementById("exploreInfiniteSentinel");
+    if (!sentinel) return;
+    const rect = sentinel.getBoundingClientRect();
+    if (rect.top <= window.innerHeight + 500) {
+      loadExploreMovies(false);
+    }
+  }
+
+  function setupExploreInfiniteScroll() {
+    const sentinel = document.getElementById("exploreInfiniteSentinel");
+    if (sentinel && "IntersectionObserver" in window) {
+      const obs = new IntersectionObserver((entries) => {
+        if (entries.some((en) => en.isIntersecting)) {
+          if (state.view === "explore" && state.explore.hasMore && !state.explore.loading) {
+            loadExploreMovies(false);
+          }
+        }
+      }, { root: null, rootMargin: "450px 0px" });
+      obs.observe(sentinel);
+    }
+    window.addEventListener("scroll", () => checkExploreSentinelTrigger(), { passive: true });
   }
 
   // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -649,11 +715,10 @@
     posterEl.style.display = pSrc ? "block" : "none";
     posterEl.src = pSrc || "";
 
-    const cleanTitle = cleanDisplayTitle(m.title) || "بدون عنوان";
-    const cleanArTitle = cleanDisplayTitle(m.arabic_title);
-    document.getElementById("modalTitle").textContent = cleanTitle;
+    const { primary, secondary } = resolveBilingualTitles(m);
+    document.getElementById("modalTitle").textContent = primary;
     const arEl = document.getElementById("modalArabicTitle");
-    arEl.textContent = cleanArTitle && cleanArTitle !== cleanTitle ? cleanArTitle : "";
+    arEl.textContent = secondary && secondary !== primary ? secondary : "";
 
     document.getElementById("modalQualityBadge").textContent = m.quality || "HD";
     const yrEl = document.getElementById("modalYearBadge");
@@ -1001,11 +1066,7 @@
       const res = await apiFetch(`/api/media/${mid}/stream-url?download=1`);
       if (!res.ok || !res.data.stream_url) {
         if (res.status === 401) {
-          showNotice(
-            "التحميل المباشر متاح داخل تطبيق تليجرام فقط لحماية حسابك والمحتوى.",
-            "فتح البوت",
-            () => window.open("https://t.me/zxeeabot", "_blank")
-          );
+          showNotice("التحميل المباشر متاح داخل تطبيق تليجرام فقط لحماية حسابك والمحتوى.");
         } else {
           showNotice(res.data.message || "مصدر التحميل غير متاح حالياً.");
         }
@@ -1055,10 +1116,8 @@
     showPlayerControls(false);
 
     if (titleEl) {
-      titleEl.textContent = cleanDisplayTitle(labelTitle)
-        || cleanDisplayTitle(state.currentModalItem?.arabic_title)
-        || cleanDisplayTitle(state.currentModalItem?.title)
-        || "";
+      const { primary } = resolveBilingualTitles(state.currentModalItem);
+      titleEl.textContent = cleanDisplayTitle(labelTitle) || primary || "";
     }
 
     const progBar = document.getElementById("playerProgressBar");
@@ -1130,6 +1189,7 @@
     }
     state.currentPlayingMediaId = null;
     updatePlayerPlayIcon(false);
+    clearPlayerFullscreenClasses();
     wrapper?.classList.remove("controls-hidden", "center-hidden");
     wrapper?.classList.add("hidden");
   }
@@ -1156,6 +1216,65 @@
     document.getElementById("playerPauseSvg")?.classList.toggle("hidden", !isPlaying);
     document.getElementById("playerCenterPlaySvg")?.classList.toggle("hidden", isPlaying);
     document.getElementById("playerCenterPauseSvg")?.classList.toggle("hidden", !isPlaying);
+  }
+
+  function clearPlayerFullscreenClasses() {
+    const wrap = document.getElementById("modalPlayerWrapper");
+    if (wrap) {
+      wrap.classList.remove("player-app-fullscreen", "player-app-landscape");
+    }
+    document.body.classList.remove("overflow-hidden");
+    try {
+      if (screen.orientation && typeof screen.orientation.unlock === "function") {
+        screen.orientation.unlock();
+      }
+    } catch (_) {}
+  }
+
+  async function togglePlayerFullscreen(wrap, video) {
+    if (!wrap) return;
+    const inCssMode = wrap.classList.contains("player-app-fullscreen") || wrap.classList.contains("player-app-landscape");
+    const inNativeFs = Boolean(document.fullscreenElement || document.webkitFullscreenElement);
+
+    if (inNativeFs || inCssMode) {
+      clearPlayerFullscreenClasses();
+      if (document.fullscreenElement && document.exitFullscreen) {
+        try { await document.exitFullscreen(); } catch (_) {}
+      } else if (document.webkitFullscreenElement && document.webkitExitFullscreen) {
+        try { document.webkitExitFullscreen(); } catch (_) {}
+      }
+      if (tg && typeof tg.exitFullscreen === "function") {
+        try { tg.exitFullscreen(); } catch (_) {}
+      }
+      return;
+    }
+
+    if (tg && typeof tg.requestFullscreen === "function") {
+      try { tg.requestFullscreen(); } catch (_) {}
+    }
+
+    if (wrap.requestFullscreen) {
+      try {
+        await wrap.requestFullscreen();
+        if (screen.orientation && typeof screen.orientation.lock === "function") {
+          await screen.orientation.lock("landscape").catch(() => {});
+        }
+        return;
+      } catch (_) {}
+    } else if (wrap.webkitRequestFullscreen) {
+      try {
+        wrap.webkitRequestFullscreen();
+        return;
+      } catch (_) {}
+    }
+
+    const isPortrait = window.innerHeight > window.innerWidth;
+    if (isPortrait) {
+      wrap.classList.add("player-app-landscape");
+    } else {
+      wrap.classList.add("player-app-fullscreen");
+    }
+    document.body.classList.add("overflow-hidden");
   }
 
   function bindPlayerEvents() {
@@ -1186,10 +1305,14 @@
       }
     }
 
-    function pctFromClientX(clientX) {
+    function pctFromPointer(clientX, clientY) {
       const target = scrubWrap || seekInput;
       if (!target) return 0;
       const rect = target.getBoundingClientRect();
+      if (wrapper && wrapper.classList.contains("player-app-landscape")) {
+        if (!rect.height) return 0;
+        return Math.max(0, Math.min(1, (clientY - rect.top) / rect.height));
+      }
       if (!rect.width) return 0;
       return Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
     }
@@ -1298,7 +1421,7 @@
         state.isSeeking = true;
         scrubWrap?.classList.add("is-seeking");
         try { scrubEl.setPointerCapture(e.pointerId); } catch (_) {}
-        const pctNorm = pctFromClientX(e.clientX);
+        const pctNorm = pctFromPointer(e.clientX, e.clientY);
         state.pendingSeekPct = pctNorm;
         const dur = video.duration || 0;
         updateScrubUi(pctNorm, dur, dur > 0);
@@ -1311,14 +1434,14 @@
       scrubEl.addEventListener("pointermove", (e) => {
         const dur = video.duration || 0;
         if (state.isSeeking) {
-          const pctNorm = pctFromClientX(e.clientX);
+          const pctNorm = pctFromPointer(e.clientX, e.clientY);
           state.pendingSeekPct = pctNorm;
           updateScrubUi(pctNorm, dur, dur > 0);
           if (dur > 0) {
             document.getElementById("playerCurTime").textContent = formatTime(pctNorm * dur);
           }
         } else if (e.pointerType === "mouse" && dur > 0 && seekTip) {
-          const pctNorm = pctFromClientX(e.clientX);
+          const pctNorm = pctFromPointer(e.clientX, e.clientY);
           seekTip.textContent = formatTime(pctNorm * dur);
           seekTip.style.left = `${Math.max(6, Math.min(94, pctNorm * 100)).toFixed(2)}%`;
           seekTip.classList.remove("hidden");
@@ -1396,15 +1519,10 @@
       document.getElementById("playerVolOffSvg")?.classList.toggle("hidden", !video.muted);
       showPlayerControls(true);
     });
-    document.getElementById("playerFullBtn")?.addEventListener("click", (e) => {
+    document.getElementById("playerFullBtn")?.addEventListener("click", async (e) => {
       e.stopPropagation();
       const wrap = document.getElementById("modalPlayerWrapper");
-      if (!document.fullscreenElement) {
-        if (wrap.requestFullscreen) wrap.requestFullscreen();
-        else if (video.webkitEnterFullscreen) video.webkitEnterFullscreen();
-      } else if (document.exitFullscreen) {
-        document.exitFullscreen();
-      }
+      await togglePlayerFullscreen(wrap, video);
       showPlayerControls(true);
     });
     const onPlayerDownload = (e) => {
@@ -1419,12 +1537,6 @@
 
     document.getElementById("playerRetryBtn")?.addEventListener("click", () => {
       if (state.currentPlayingMediaId) startPlaybackForMedia(state.currentPlayingMediaId, video.currentTime || 0);
-    });
-    document.getElementById("playerOpenBotBtn")?.addEventListener("click", () => {
-      const mid = state.currentPlayingMediaId || state.currentModalItem?.id;
-      const url = mid ? `https://t.me/zxeeabot?start=movie_${mid}` : "https://t.me/zxeeabot";
-      if (tg && tg.openTelegramLink) tg.openTelegramLink(url);
-      else window.open(url, "_blank");
     });
   }
 
@@ -1453,7 +1565,7 @@
   async function toggleLibrary(mediaId, listType) {
     haptic();
     if (!state.user) {
-      showNotice("يرجى فتح التطبيق من داخل تليجرام لحفظ المفضلة وقائمة المشاهدة.", "فتح البوت", () => window.open("https://t.me/zxeeabot", "_blank"));
+      showNotice("يرجى فتح التطبيق من داخل تليجرام لحفظ المفضلة وقائمة المشاهدة.");
       return;
     }
     const res = await apiFetch("/api/user/library/toggle", {
@@ -1858,14 +1970,15 @@
 
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
+      const wrap = document.getElementById("modalPlayerWrapper");
       const aboutM = document.getElementById("aboutModal");
-      const policyM = document.getElementById("policyModal");
       const movieM = document.getElementById("movieModal");
+      if (wrap && (wrap.classList.contains("player-app-landscape") || wrap.classList.contains("player-app-fullscreen"))) {
+        clearPlayerFullscreenClasses();
+        return;
+      }
       if (aboutM && !aboutM.classList.contains("hidden")) {
         closeAboutModal();
-      } else if (policyM && !policyM.classList.contains("hidden")) {
-        policyM.classList.add("hidden");
-        policyM.classList.remove("flex");
       } else if (movieM && !movieM.classList.contains("hidden")) {
         closeModal();
       }
@@ -1939,13 +2052,9 @@
     if (yrSel) yrSel.value = state.explore.year;
   }
 
-  function bootApp() {
+  async function bootApp() {
     refreshIcons();
     bindPlayerEvents();
-    loadHomeScreen();
-    initExploreFilters();
-    loadPlatformStatus();
-    initTelegramAndAuth();
 
     window.addEventListener("offline", () => showNotice("انقطع الاتصال بالإنترنت. يرجى التحقق من الشبكة."));
     window.addEventListener("online", () => hideNotice());
@@ -1954,15 +2063,6 @@
     document.getElementById("accountOpenAboutModalBtn")?.addEventListener("click", openAboutModal);
     document.getElementById("aboutCloseBtn")?.addEventListener("click", closeAboutModal);
     document.getElementById("aboutBackdrop")?.addEventListener("click", closeAboutModal);
-    document.getElementById("aboutModalPolicyBtn")?.addEventListener("click", () => {
-      closeAboutModal();
-      document.getElementById("policyModal")?.classList.remove("hidden");
-      document.getElementById("policyModal")?.classList.add("flex");
-    });
-    document.getElementById("accountAboutPolicyBtn")?.addEventListener("click", () => {
-      document.getElementById("policyModal")?.classList.remove("hidden");
-      document.getElementById("policyModal")?.classList.add("flex");
-    });
 
     document.getElementById("heroPrevBtn")?.addEventListener("click", () => {
       if (state.featured.length) goToHero((state.heroIdx - 1 + state.featured.length) % state.featured.length);
@@ -1994,7 +2094,6 @@
       state.explore.year = e.target.value;
       loadExploreMovies(true);
     });
-    document.getElementById("exploreLoadMoreBtn")?.addEventListener("click", () => loadExploreMovies(false));
     document.getElementById("exploreResetBtn")?.addEventListener("click", () => {
       document.getElementById("exploreSearchInput").value = "";
       state.explore.query = "";
@@ -2056,10 +2155,10 @@
       const m = state.currentModalItem;
       if (!m) return;
       const shareUrl = `https://t.me/zxeeabot?start=movie_${m.id}`;
-      const shareText = `${cleanDisplayTitle(m.arabic_title) || cleanDisplayTitle(m.title)} عبر سينما جيت @zxeeabot`;
+      const { primary } = resolveBilingualTitles(m);
+      const shareText = `${primary} عبر سينما جيت @zxeeabot`;
       const tgUrl = `https://t.me/share/url?url=${encodeURIComponent(shareUrl)}&text=${encodeURIComponent(shareText)}`;
       if (tg && tg.openTelegramLink) tg.openTelegramLink(tgUrl);
-      else window.open(tgUrl, "_blank");
     });
 
     document.getElementById("clearHistoryBtn")?.addEventListener("click", async () => {
@@ -2070,7 +2169,7 @@
 
     document.getElementById("prefNotifToggle")?.addEventListener("click", async () => {
       if (!state.user) {
-        showNotice("يرجى فتح التطبيق من داخل تليجرام لتعديل تفضيلات الإشعارات.", "فتح البوت", () => window.open("https://t.me/zxeeabot", "_blank"));
+        showNotice("يرجى فتح التطبيق من داخل تليجرام لتعديل تفضيلات الإشعارات.");
         return;
       }
       const next = Number(state.preferences.notifications_enabled) === 1 ? 0 : 1;
@@ -2078,35 +2177,6 @@
       if (res.ok && res.data.preferences) {
         state.preferences = res.data.preferences;
         renderAccountView();
-      }
-    });
-
-    document.getElementById("showPolicyBtn")?.addEventListener("click", () => {
-      document.getElementById("policyModal")?.classList.remove("hidden");
-      document.getElementById("policyModal")?.classList.add("flex");
-    });
-    document.getElementById("policyCloseBtn")?.addEventListener("click", () => {
-      document.getElementById("policyModal")?.classList.add("hidden");
-      document.getElementById("policyModal")?.classList.remove("flex");
-    });
-    document.getElementById("policyBackdrop")?.addEventListener("click", () => {
-      document.getElementById("policyModal")?.classList.add("hidden");
-      document.getElementById("policyModal")?.classList.remove("flex");
-    });
-
-    document.getElementById("deleteMyDataBtn")?.addEventListener("click", async () => {
-      if (!state.user) {
-        showNotice("لا توجد جلسة مسجلة لحذف بياناتها. افتح التطبيق من داخل تليجرام أولاً.", "فتح البوت", () => window.open("https://t.me/zxeeabot", "_blank"));
-        return;
-      }
-      if (!confirm("تحذير: سيتم حذف المفضلة، قائمة المشاهدة، وسجل التقدم نهائياً. هل أنت متأكد؟")) return;
-      const res = await apiFetch("/api/user/account-data", { method: "DELETE" });
-      if (res.ok) {
-        state.user = null;
-        state.sessionToken = null;
-        state.libraryIds = { favorites: [], watchlist: [] };
-        renderAccountView();
-        showNotice("تم حذف جميع بياناتك الشخصية بنجاح.");
       }
     });
 
@@ -2173,6 +2243,14 @@
         alert(res.data.message || "تعذر النشر");
       }
     });
+
+    const authOk = await initTelegramAndAuth();
+    if (authOk) {
+      setupExploreInfiniteScroll();
+      loadHomeScreen();
+      initExploreFilters();
+      loadPlatformStatus();
+    }
   }
 
   if (document.readyState === "loading") {

@@ -287,27 +287,47 @@ def run_browser_e2e():
             }""")
             assert not tip_state["hidden"] and tip_state["text"], f"Scrub tooltip missing during drag: {tip_state}"
             page.mouse.up()
-            page.click("#modalCloseBtn")
-            print("  [PASS] Video player toggle/auto-hide, paused center-btn dismiss, and YouTube LTR scrubber verified")
 
-            # 4) Verify "عن المنصة" live stats dialog from header & Privacy Policy trigger
+            # 5) Verify Mobile Fullscreen / Landscape toggle works on portrait WebView (css rotated fallback or native fs)
+            page.click("#playerFullBtn")
+            page.wait_for_timeout(200)
+            fs_active = page.evaluate("""() => {
+                const w = document.getElementById('modalPlayerWrapper');
+                return Boolean(document.fullscreenElement || w.classList.contains('player-app-landscape') || w.classList.contains('player-app-fullscreen'));
+            }""")
+            assert fs_active, "Player fullscreen/landscape failed to activate on mobile"
+            page.click("#playerFullBtn")
+            page.wait_for_timeout(150)
+            assert not page.evaluate("document.getElementById('modalPlayerWrapper').classList.contains('player-app-landscape')")
+            page.click("#modalCloseBtn")
+            print("  [PASS] Video player toggle/auto-hide, YouTube LTR scrubber, and mobile landscape toggle verified")
+
+            # 6) Verify "عن المنصة" live stats dialog & removal of Privacy/Delete buttons
+            assert page.locator("#policyModal").count() == 0, "Policy modal must be removed"
+            assert page.locator("#showPolicyBtn").count() == 0, "Privacy button must be removed"
+            assert page.locator("#deleteMyDataBtn").count() == 0, "Delete data button must be removed"
             page.click("#headerAboutBtn")
             page.wait_for_selector("#aboutModal:not(.hidden)", timeout=5000)
             page.wait_for_function("document.querySelector('#aboutModalTotal')?.textContent?.trim() !== '—'", timeout=5000)
             about_text = page.inner_text("#aboutModal")
             assert "@zxeeabot" in about_text and "@NitroJet3BOT" in about_text and "@DSAS3" in about_text, "Missing official bot/support handles in About modal"
             assert page.inner_text("#aboutModalMovies").strip() not in ("", "0", "—")
-            page.click("#aboutModalPolicyBtn")
-            page.wait_for_selector("#policyModal:not(.hidden)", timeout=5000)
-            page.click("#policyCloseBtn")
-            print("  [PASS] 'عن المنصة' live stats modal, official links & Privacy Policy verified")
+            page.click("#aboutCloseBtn")
+            print("  [PASS] 'عن المنصة' live stats modal verified & Privacy/Delete buttons confirmed removed")
 
-            # Explore & Search
+            # Explore & Infinite Scroll + Bilingual English-above-Arabic titles
             page.click("#nav-explore")
             page.wait_for_selector("#exploreGrid [data-media-id]", timeout=8000)
+            assert page.locator("#exploreLoadMoreBtn").count() == 0, "'عرض المزيد' button must be replaced by infinite scroll"
+            assert page.locator("#exploreInfiniteSentinel").count() == 1
+            qa_card = page.locator(f"#exploreGrid [data-media-id='{qa_movie_id}']")
+            if qa_card.count() > 0:
+                h3_text = qa_card.first.locator("h3").inner_text().strip()
+                p_text = qa_card.first.locator("p").first.inner_text().strip()
+                assert "QA Audit Cinema" in h3_text and "فيلم التحقق الشامل" in p_text, f"Expected English on top, Arabic below; got h3={h3_text!r}, p={p_text!r}"
             page.click("[data-type='cartoons']")
             page.wait_for_selector("#exploreGrid [data-media-id]", timeout=8000)
-            print("  [PASS] Explore tab & Cartoons filter rendered results")
+            print("  [PASS] Explore infinite scroll & English-first/Arabic-below card titles verified")
 
             # Library tab shows the saved favorite
             page.click("#nav-library")
@@ -334,14 +354,15 @@ def run_browser_e2e():
             assert not local_http_failures, f"Local API HTTP >=400 failures: {local_http_failures}"
             print("  [PASS] Zero JS pageerrors, zero local console errors, zero local HTTP >=400 failures")
 
-            # Outside-Telegram preview fallback & API error resilience check
+            # Outside-Telegram access MUST be blocked by #telegramOnlyGate and hide app catalog completely!
             guest_ctx = browser.new_context(viewport={"width": 375, "height": 812}, is_mobile=True)
             guest_page = guest_ctx.new_page()
             guest_page.route("https://**/*", lambda route: route.abort())
             guest_page.goto(f"{base}/app", wait_until="domcontentloaded", timeout=20000)
-            guest_page.wait_for_selector("#globalNoticeBanner:not(.hidden)", timeout=15000)
-            assert "تليجرام" in guest_page.inner_text("#globalNoticeText")
-            print("  [PASS] Outside-Telegram fallback banner displayed gracefully")
+            guest_page.wait_for_selector("#telegramOnlyGate:not(.hidden)", timeout=15000)
+            assert guest_page.locator("#appMain").evaluate("el => el.classList.contains('hidden')")
+            assert guest_page.locator("#homeMoviesRow [data-media-id]").count() == 0
+            print("  [PASS] Outside-Telegram access hard-blocked with #telegramOnlyGate")
             guest_ctx.close()
 
             browser.close()

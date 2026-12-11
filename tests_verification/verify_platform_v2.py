@@ -170,24 +170,28 @@ def run_integration_and_security_tests():
         h_c = {"Authorization": f"Bearer {user_c_auth['token']}"}
         print("  [PASS] Server-verified Telegram initData sessions for Owner & regular users")
 
-        # 4. Catalog Search, Cartoons, Series, Malformed Params & SQLi Resilience
-        s_cat, _, b_cat = http_req(f"{base}/api/movies?page=abc&limit=9999&type=movies")
+        # 4. Catalog Auth Gate (401 outside Telegram) + Authenticated Catalog Search, Cartoons, Series & SQLi
+        assert http_req(f"{base}/api/movies")[0] == 401, "Unauthenticated /api/movies must return 401"
+        assert http_req(f"{base}/api/series")[0] == 401, "Unauthenticated /api/series must return 401"
+        assert http_req(f"{base}/api/featured")[0] == 401, "Unauthenticated /api/featured must return 401"
+
+        s_cat, _, b_cat = http_req(f"{base}/api/movies?page=abc&limit=9999&type=movies", headers=h_owner)
         assert s_cat == 200
         cat_data = json.loads(b_cat.decode("utf-8"))
         assert cat_data["limit"] == 50 and cat_data["page"] == 1
         assert len(cat_data["items"]) > 0
         sample_movie_id = cat_data["items"][0]["id"]
 
-        s_sqli, _, b_sqli = http_req(f"{base}/api/movies?query=" + urllib.parse.quote("' OR 1=1 --"))
+        s_sqli, _, b_sqli = http_req(f"{base}/api/movies?query=" + urllib.parse.quote("' OR 1=1 --"), headers=h_owner)
         assert s_sqli == 200 and json.loads(b_sqli.decode("utf-8"))["total"] == 0
 
-        s_cart, _, b_cart = http_req(f"{base}/api/movies?type=cartoons&limit=5")
+        s_cart, _, b_cart = http_req(f"{base}/api/movies?type=cartoons&limit=5", headers=h_owner)
         assert s_cart == 200
-        s_ser, _, b_ser = http_req(f"{base}/api/series?limit=5")
+        s_ser, _, b_ser = http_req(f"{base}/api/series?limit=5", headers=h_owner)
         assert s_ser == 200 and len(json.loads(b_ser.decode("utf-8"))["items"]) > 0
-        s_sim, _, _ = http_req(f"{base}/api/media/{sample_movie_id}/similar")
+        s_sim, _, _ = http_req(f"{base}/api/media/{sample_movie_id}/similar", headers=h_owner)
         assert s_sim == 200
-        print("  [PASS] Catalog, cartoons, series, similar, input bounds & SQLi safety")
+        print("  [PASS] Telegram-only catalog gate (401 external) & authenticated catalog/SQLi safety")
 
         # 5. User Library, Progress, History & IDOR Isolation
         s_t1, _, b_t1 = http_req(f"{base}/api/user/library/toggle", method="POST", body={"media_id": sample_movie_id, "list_type": "favorite"}, headers=h_a)
@@ -234,13 +238,14 @@ def run_integration_and_security_tests():
         assert http_req(f"{base}/api/admin/content/{created_id}", method="DELETE", headers=h_c)[0] == 403
         assert http_req(f"{base}/api/admin/users/10002/block", method="POST", body={"blocked": True}, headers=h_c)[0] == 403
 
-        # Draft movie hidden from public, visible to admin
-        assert http_req(f"{base}/api/movie/{created_id}")[0] == 404
+        # Draft movie hidden from unauthenticated (401) & regular user (404), visible to admin (200)
+        assert http_req(f"{base}/api/movie/{created_id}")[0] == 401
+        assert http_req(f"{base}/api/movie/{created_id}", headers=h_b)[0] == 404
         assert http_req(f"{base}/api/movie/{created_id}", headers=h_owner)[0] == 200
 
         # Publish it
         assert http_req(f"{base}/api/admin/content/{created_id}", method="PUT", body={"status": "published"}, headers=h_c)[0] == 200
-        assert http_req(f"{base}/api/movie/{created_id}")[0] == 200
+        assert http_req(f"{base}/api/movie/{created_id}", headers=h_b)[0] == 200
 
         # Owner bans User B -> User B locked out immediately
         assert http_req(f"{base}/api/admin/users/10002/block", method="POST", body={"blocked": True}, headers=h_owner)[0] == 200

@@ -38,6 +38,18 @@
 </head>
 <body class="bg-canvas text-[#f3f5f8]">
 
+  <!-- Telegram-Only Enforcement Gate (Blocks non-Telegram / external browsers) -->
+  <div id="telegramOnlyGate" class="hidden fixed inset-0 z-50 flex-col items-center justify-center bg-canvas px-6 text-center space-y-4">
+    <img src="/static/bot-avatar.jpg" alt="CinemaJet" class="h-20 w-20 rounded-2xl object-cover border border-white/15 shadow-2xl">
+    <div class="space-y-1.5 max-w-sm">
+      <h1 class="text-xl font-black text-white">سينما جيت | CinemaJet</h1>
+      <p class="text-sm font-bold text-amber-300">هذا التطبيق يعمل حصراً داخل تليجرام</p>
+      <p class="text-xs text-zinc-400 leading-relaxed">
+        لا يمكن فتح المنصة أو تصفح المحتوى خارج تطبيق تليجرام. يرجى فتح التطبيق المصغر مباشرة من داخل البوت في تليجرام.
+      </p>
+    </div>
+  </div>
+
   <!-- Global Offline / Status Banner -->
   <div id="globalNoticeBanner" class="hidden bg-amberc/15 border-b border-amberc/30 px-4 py-2 text-xs text-amber-200">
     <div class="mx-auto flex max-w-7xl items-center justify-between gap-3">
@@ -50,7 +62,7 @@
   </div>
 
   <!-- Top Header -->
-  <header class="app-header sticky top-0 z-40 px-4 py-3">
+  <header id="appHeader" class="app-header hidden sticky top-0 z-40 px-4 py-3">
     <div class="mx-auto flex max-w-7xl items-center justify-between gap-3">
       <button type="button" data-nav="home" class="flex items-center gap-2.5 text-right focus:outline-none">
         <img src="/static/bot-avatar.jpg" alt="CinemaJet" class="h-10 w-10 rounded-xl object-cover border border-white/15 shrink-0">
@@ -81,7 +93,7 @@
   </header>
 
   <!-- Main Content Views Container -->
-  <main class="mx-auto max-w-7xl px-4 pt-4">
+  <main id="appMain" class="hidden mx-auto max-w-7xl px-4 pt-4">
 
     <!-- VIEW 1: HOME -->
     <section id="view-home" class="app-view space-y-7">
@@ -226,9 +238,13 @@
         <button type="button" id="exploreResetBtn" class="btn-primary mt-4 rounded-xl px-4 py-2 text-xs">إعادة ضبط الفلاتر</button>
       </div>
 
-      <!-- Load More -->
-      <div class="flex justify-center pt-2">
-        <button type="button" id="exploreLoadMoreBtn" class="hidden btn-secondary rounded-xl px-6 py-2.5 text-xs">عرض المزيد</button>
+      <!-- Automatic Infinite Scroll Sentinel -->
+      <div id="exploreInfiniteSentinel" class="flex flex-col items-center justify-center py-5 text-xs text-zinc-400">
+        <div id="exploreInfiniteSpinner" class="hidden items-center gap-2">
+          <span class="h-4 w-4 animate-spin rounded-full border-2 border-crimson border-t-transparent"></span>
+          <span>جاري تحميل المزيد...</span>
+        </div>
+        <span id="exploreEndMsg" class="hidden text-[11px] text-zinc-500">تم عرض جميع الأعمال المتاحة</span>
       </div>
     </section>
 
@@ -252,7 +268,6 @@
         <i data-lucide="lock" class="mx-auto h-9 w-9 text-amberc"></i>
         <h3 class="text-sm font-bold text-white">المكتبة الشخصية متاحة عبر تليجرام</h3>
         <p class="text-xs text-zinc-400">افتح التطبيق المصغر من داخل بوت @zxeeabot لمزامنة المفضلة وقائمة المشاهدة وسجل المشاهدة مع حسابك تلقائياً.</p>
-        <a href="https://t.me/zxeeabot" target="_blank" class="btn-primary inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-xs">فتح البوت في تليجرام</a>
       </div>
 
       <div id="libraryGrid" class="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5"></div>
@@ -352,19 +367,6 @@
 
         <div class="flex flex-wrap gap-2">
           <button type="button" id="accountOpenAboutModalBtn" class="btn-secondary rounded-xl px-4 py-2 text-xs">تفاصيل المنصة والإحصائيات</button>
-          <button type="button" id="accountAboutPolicyBtn" class="btn-secondary rounded-xl px-4 py-2 text-xs">سياسة الخصوصية</button>
-        </div>
-      </div>
-
-      <!-- Privacy & Terms & Account Deletion -->
-      <div class="surface-card p-5 space-y-3">
-        <h3 class="text-sm font-bold text-white">الخصوصية وحذف البيانات</h3>
-        <p class="text-xs text-zinc-400 leading-relaxed">
-          نحتفظ فقط بمعرف تليجرام وتفضيلاتك وقوائم المشاهدة لتشغيل المنصة ومزامنة تقدمك. يمكنك حذف كافة بياناتك الشخصية وسجل المشاهدة في أي وقت فوراً.
-        </p>
-        <div class="flex flex-wrap gap-2">
-          <button type="button" id="showPolicyBtn" class="btn-secondary rounded-xl px-4 py-2 text-xs">سياسة الخصوصية والشروط</button>
-          <button type="button" id="deleteMyDataBtn" class="rounded-xl border border-rose-500/40 bg-rose-500/15 px-4 py-2 text-xs font-bold text-rose-300 hover:bg-rose-500/25">حذف جميع بياناتي</button>
         </div>
       </div>
     </section>
@@ -491,7 +493,6 @@
           <p id="playerErrorMsg" class="text-xs font-bold text-white max-w-sm"></p>
           <div class="flex gap-2">
             <button type="button" id="playerRetryBtn" class="btn-primary rounded-xl px-4 py-2 text-xs">إعادة المحاولة</button>
-            <button type="button" id="playerOpenBotBtn" class="btn-secondary rounded-xl px-4 py-2 text-xs">فتح في البوت</button>
           </div>
         </div>
 
@@ -707,33 +708,11 @@
           <span id="aboutModalStatus" class="text-[11px] font-bold text-emerald-300">-</span>
         </div>
       </div>
-
-      <div class="flex justify-end gap-2 pt-1">
-        <button type="button" id="aboutModalPolicyBtn" class="btn-secondary rounded-xl px-4 py-2 text-xs">سياسة الخصوصية والشروط</button>
-      </div>
-    </div>
-  </div>
-
-  <!-- Privacy Policy / Info Dialog -->
-  <div id="policyModal" class="fixed inset-0 z-50 hidden items-center justify-center p-4">
-    <div id="policyBackdrop" class="fixed inset-0 bg-black/80"></div>
-    <div class="surface-card relative z-10 w-full max-w-lg p-5 space-y-3">
-      <div class="flex items-center justify-between">
-        <h3 class="text-sm font-bold text-white">سياسة الخصوصية وشروط الاستخدام</h3>
-        <button type="button" id="policyCloseBtn" aria-label="إغلاق" class="text-zinc-400 hover:text-white">
-          <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-        </button>
-      </div>
-      <div class="text-xs text-zinc-300 space-y-2 leading-relaxed">
-        <p>• يتم التحقق من هويتك حصراً عبر توقيع Telegram الرسمي دون الحاجة لتسجيل حساب منفصل.</p>
-        <p>• يتم حفظ المفضلة وقائمة المشاهدة وموضع التوقف فقط لتوفير ميزة استئناف المشاهدة ومزامنتها.</p>
-        <p>• يمكنك مسح سجل المشاهدة أو حذف جميع بياناتك الشخصية نهائياً من تبويب الحساب في أي وقت.</p>
-      </div>
     </div>
   </div>
 
   <!-- Bottom Dock Navigation -->
-  <nav class="bottom-dock fixed bottom-0 left-0 right-0 z-40 px-4 pt-2.5">
+  <nav id="bottomDock" class="bottom-dock hidden fixed bottom-0 left-0 right-0 z-40 px-4 pt-2.5">
     <div class="mx-auto flex max-w-md items-center justify-around">
       <button type="button" data-nav="home" id="nav-home" class="dock-btn flex flex-col items-center gap-1 text-crimson font-bold">
         <i data-lucide="home" class="h-5 w-5"></i>

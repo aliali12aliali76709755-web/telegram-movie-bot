@@ -157,6 +157,23 @@ def parse_byte_range(range_header: str, file_size: int):
     return 0, file_size - 1, False
 
 
+def cap_streaming_range(range_header: str | None, start: int, end: int, is_download: bool = False) -> int:
+    """Caps open-ended streaming byte ranges (bytes=start-) to a fast sliding window (2MB initial / 4MB ongoing)."""
+    if is_download or not range_header:
+        return end
+    raw = range_header.strip()
+    if not raw.startswith("bytes="):
+        return end
+    spec = raw[6:].split(",", 1)[0].strip()
+    if "-" not in spec or spec.startswith("-"):
+        return end
+    _, tail = spec.split("-", 1)
+    if tail.strip():
+        return end
+    window = (2 * 1024 * 1024) if start == 0 else (4 * 1024 * 1024)
+    return min(end, start + window - 1)
+
+
 def _sanitize_download_filename(item: dict | None, item_id: int, mime_type: str = "video/mp4") -> tuple[str, str]:
     """Builds sanitized (ascii_filename, utf8_filename) safe for Content-Disposition."""
     ext_map = {
@@ -583,6 +600,9 @@ class HealthHandler(BaseHTTPRequestHandler):
 
         range_header = self.headers.get("Range")
         start, end, is_range_request = parse_byte_range(range_header, file_size)
+        is_download = params.get("download", ["0"])[0].lower() in ("1", "true", "yes")
+        if is_range_request:
+            end = cap_streaming_range(range_header, start, end, is_download=is_download)
 
         if start >= file_size or start > end:
             self.send_response(416)
@@ -595,7 +615,6 @@ class HealthHandler(BaseHTTPRequestHandler):
             return
 
         content_length = end - start + 1
-        is_download = params.get("download", ["0"])[0].lower() in ("1", "true", "yes")
         cd_header = None
         if is_download:
             dl_item = _get_stream_item_cached(item_id)
@@ -616,7 +635,7 @@ class HealthHandler(BaseHTTPRequestHandler):
         self.send_cors_headers()
         self.end_headers()
 
-        CHUNK_SIZE = 262144
+        CHUNK_SIZE = 65536 if (is_range_request and content_length <= 262144) else 262144
         num_chunks = max(1, (content_length + CHUNK_SIZE - 1) // CHUNK_SIZE)
         PREFETCH_CHUNKS = 12
         chunk_q = queue.Queue(maxsize=PREFETCH_CHUNKS)
@@ -861,19 +880,23 @@ class HealthHandler(BaseHTTPRequestHandler):
                 })
             return
 
-        # 4. Similar Media Recommendations
+        # 4. Similar Media Recommendations (Telegram Mini App session required)
         if path.startswith("/api/media/") and path.endswith("/similar"):
+            if not self.require_auth():
+                return
             try:
                 item_id = int(path.strip("/").split("/")[2])
                 import database
                 items = database.get_similar_media(item_id, limit=8)
-                self.send_json(200, {"status": "success", "items": items}, cache_control="public, max-age=180")
+                self.send_json(200, {"status": "success", "items": items}, cache_control="private, max-age=180")
             except Exception:
                 self.send_error_json(400, "INVALID_MEDIA_ID", "معرّف العمل غير صالح")
             return
 
-        # 5. Catalog List & Search
+        # 5. Catalog List & Search (Telegram Mini App session required)
         if path == "/api/movies":
+            if not self.require_auth():
+                return
             query = security_service.sanitize_text(params.get("query", [None])[0] or params.get("q", [None])[0] or "", 100) or None
             if query and not self.check_rate_limit("search", 45, 60):
                 return
@@ -895,14 +918,16 @@ class HealthHandler(BaseHTTPRequestHandler):
                     page=page, limit=limit, query=query, genre=genre,
                     sort=sort, content_type=content_type, year=year_val, language=lang_val,
                 )
-                self.send_json(200, {"status": "success", **res}, cache_control="public, max-age=60")
+                self.send_json(200, {"status": "success", **res}, cache_control="private, max-age=60")
             except Exception as e:
                 print(f"/api/movies error: {security_service.mask_secret(str(e))}", flush=True)
                 self.send_error_json(500, "CATALOG_ERROR", "تعذر تحميل قائمة الأعمال حالياً")
             return
 
-        # 6. Series Catalog & Episodes
+        # 6. Series Catalog & Episodes (Telegram Mini App session required)
         if path == "/api/series":
+            if not self.require_auth():
+                return
             query = security_service.sanitize_text(params.get("query", [None])[0] or params.get("q", [None])[0] or "", 100) or None
             if query and not self.check_rate_limit("search", 45, 60):
                 return
@@ -912,37 +937,39 @@ class HealthHandler(BaseHTTPRequestHandler):
             try:
                 import database
                 res = database.get_miniapp_series(page=page, limit=limit, query=query, sort=sort)
-                self.send_json(200, {"status": "success", **res}, cache_control="public, max-age=60")
+                self.send_json(200, {"status": "success", **res}, cache_control="private, max-age=60")
             except Exception as e:
                 print(f"/api/series error: {security_service.mask_secret(str(e))}", flush=True)
                 self.send_error_json(500, "SERIES_ERROR", "تعذر تحميل قائمة المسلسلات حالياً")
             return
 
         if path.startswith("/api/series/") and path.endswith("/episodes"):
+            ctx = self.require_auth()
+            if not ctx:
+                return
             try:
                 raw_mid = path[len("/api/series/"):-len("/episodes")].strip("/")
                 series_key = urllib.parse.unquote(raw_mid)
                 import database, repository
                 eps = database.get_series_episodes(series_key)
-                ctx, _ = self.get_auth_context()
-                if ctx and eps:
+                if eps:
                     st_name = eps[0].get("series_title") or series_key
                     pmap = repository.get_series_progress_map(ctx["uid"], st_name)
                     for ep in eps:
                         prog = pmap.get(ep["id"])
                         ep["progress"] = prog
                         ep["stream_url"] = f"/api/stream/{ep['id']}?st={urllib.parse.quote(security_service.create_stream_token(ep['id'], ctx['uid']))}"
-                else:
-                    for ep in eps:
-                        ep.pop("stream_url", None)
-                self.send_json(200, {"status": "success", "episodes": eps, "total": len(eps)}, cache_control="private, max-age=60" if ctx else "public, max-age=120")
+                self.send_json(200, {"status": "success", "episodes": eps, "total": len(eps)}, cache_control="private, max-age=60")
             except Exception as e:
                 print(f"/api/series/episodes error: {security_service.mask_secret(str(e))}", flush=True)
                 self.send_error_json(500, "EPISODES_ERROR", "تعذر تحميل الحلقات حالياً")
             return
 
-        # 7. Single Movie Details
+        # 7. Single Movie Details (Telegram Mini App session required)
         if path.startswith("/api/movie/"):
+            ctx = self.require_auth()
+            if not ctx:
+                return
             m_id_str = path.replace("/api/movie/", "").strip("/")
             if not m_id_str.isdigit():
                 self.send_error_json(400, "INVALID_MEDIA_ID", "معرّف العمل غير صالح")
@@ -952,40 +979,44 @@ class HealthHandler(BaseHTTPRequestHandler):
             if not item:
                 self.send_error_json(404, "NOT_FOUND", "العمل غير موجود")
                 return
-            ctx, _ = self.get_auth_context()
-            if item.get("status", "published") != "published" and (not ctx or ctx.get("role") not in security_service.ADMIN_PANEL_ROLES):
+            if item.get("status", "published") != "published" and ctx.get("role") not in security_service.ADMIN_PANEL_ROLES:
                 self.send_error_json(404, "UNAVAILABLE", "العمل غير متاح")
                 return
-            if ctx:
-                item["watch_progress"] = repository.get_item_progress(ctx["uid"], item["id"])
-            self.send_json(200, {"status": "success", "movie": item}, cache_control="no-store" if ctx else "public, max-age=300")
+            item["watch_progress"] = repository.get_item_progress(ctx["uid"], item["id"])
+            self.send_json(200, {"status": "success", "movie": item}, cache_control="no-store")
             return
 
-        # 8. Featured Carousel, Genres & Years
+        # 8. Featured Carousel, Genres & Years (Telegram Mini App session required)
         if path == "/api/featured":
+            if not self.require_auth():
+                return
             limit = security_service.safe_int(params.get("limit", ["6"])[0], 6, 1, 12)
             try:
                 import database
                 featured = database.get_featured_movies(limit=limit)
-                self.send_json(200, {"status": "success", "items": featured}, cache_control="public, max-age=120")
+                self.send_json(200, {"status": "success", "items": featured}, cache_control="private, max-age=120")
             except Exception:
                 self.send_error_json(500, "FEATURED_ERROR", "تعذر تحميل الأعمال المميزة")
             return
 
         if path == "/api/genres":
+            if not self.require_auth():
+                return
             try:
                 import database
                 genres = database.get_genres_summary()
-                self.send_json(200, {"status": "success", "genres": genres}, cache_control="public, max-age=300")
+                self.send_json(200, {"status": "success", "genres": genres}, cache_control="private, max-age=300")
             except Exception:
                 self.send_error_json(500, "GENRES_ERROR", "تعذر تحميل التصنيفات")
             return
 
         if path == "/api/years":
+            if not self.require_auth():
+                return
             try:
                 import database
                 years = database.get_available_years()
-                self.send_json(200, {"status": "success", "years": years}, cache_control="public, max-age=300")
+                self.send_json(200, {"status": "success", "years": years}, cache_control="private, max-age=300")
             except Exception:
                 self.send_error_json(500, "YEARS_ERROR", "تعذر تحميل السنوات")
             return

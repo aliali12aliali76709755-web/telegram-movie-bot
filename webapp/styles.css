@@ -466,6 +466,39 @@ input[type='range'].player-scrubber {
   transform: translate(-50%, -50%) scale(0.94);
 }
 
+/* Mobile Fullscreen & Rotated Landscape Fallback */
+#modalPlayerWrapper.player-app-fullscreen {
+  position: fixed !important;
+  inset: 0 !important;
+  width: 100vw !important;
+  height: 100dvh !important;
+  max-height: none !important;
+  aspect-ratio: auto !important;
+  z-index: 9999 !important;
+  background: #000000 !important;
+  border: 0 !important;
+}
+#modalPlayerWrapper.player-app-landscape {
+  position: fixed !important;
+  top: 50% !important;
+  left: 50% !important;
+  width: 100dvh !important;
+  height: 100vw !important;
+  max-height: none !important;
+  aspect-ratio: auto !important;
+  transform: translate(-50%, -50%) rotate(90deg) !important;
+  transform-origin: center center !important;
+  z-index: 9999 !important;
+  background: #000000 !important;
+  border: 0 !important;
+}
+#modalPlayerWrapper.player-app-fullscreen video,
+#modalPlayerWrapper.player-app-landscape video {
+  width: 100% !important;
+  height: 100% !important;
+  object-fit: contain !important;
+}
+
 /* Modal Enter Transition */
 @keyframes modalFadeUp {
   from { opacity: 0; transform: translateY(16px); }
