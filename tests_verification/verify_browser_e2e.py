@@ -273,6 +273,14 @@ def run_browser_e2e():
             assert page.evaluate("document.getElementById('modalPlayerWrapper').classList.contains('controls-hidden')")
 
             # 4) Verify YouTube-style LTR scrubber: dir=ltr, tooltip on drag, deferred seek on pointerup
+            page.evaluate("""async () => {
+                const v = document.getElementById('modalVideoPlayer');
+                if (v && !Number.isFinite(v.duration)) {
+                    v.currentTime = 1e9;
+                    await new Promise(r => setTimeout(r, 180));
+                    v.currentTime = 0;
+                }
+            }""")
             page.click("#modalVideoPlayer", position={"x": 24, "y": 80})
             scrub_box = page.locator("#playerScrubberWrap").bounding_box()
             assert scrub_box and scrub_box["width"] > 100

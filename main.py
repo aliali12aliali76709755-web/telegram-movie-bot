@@ -170,8 +170,19 @@ def cap_streaming_range(range_header: str | None, start: int, end: int, is_downl
     _, tail = spec.split("-", 1)
     if tail.strip():
         return end
+    # When a player jumps near EOF (last 16MB) to read a trailing MP4 moov atom, serve through EOF in one request.
+    if start > 0 and (end - start + 1) <= 16 * 1024 * 1024:
+        return end
     window = (2 * 1024 * 1024) if start == 0 else (4 * 1024 * 1024)
     return min(end, start + window - 1)
+
+
+def align_telegram_chunk_offset(start: int, chunk_size: int) -> tuple[int, int]:
+    """Aligns Telegram upload.getFile offset to chunk_size so reads never cross a 1MB boundary."""
+    if start <= 0 or chunk_size <= 0:
+        return 0, 0
+    aligned = (start // chunk_size) * chunk_size
+    return aligned, start - aligned
 
 
 def _sanitize_download_filename(item: dict | None, item_id: int, mime_type: str = "video/mp4") -> tuple[str, str]:
@@ -667,7 +678,8 @@ class HealthHandler(BaseHTTPRequestHandler):
         self.end_headers()
 
         CHUNK_SIZE = 65536 if (is_range_request and content_length <= 262144) else 262144
-        num_chunks = max(1, (content_length + CHUNK_SIZE - 1) // CHUNK_SIZE)
+        aligned_start, skip_head = align_telegram_chunk_offset(start, CHUNK_SIZE)
+        num_chunks = max(1, (content_length + skip_head + CHUNK_SIZE - 1) // CHUNK_SIZE)
         PREFETCH_CHUNKS = 12
         chunk_q = queue.Queue(maxsize=PREFETCH_CHUNKS)
         stop_event = threading.Event()
@@ -676,9 +688,10 @@ class HealthHandler(BaseHTTPRequestHandler):
             dl_iter = None
             try:
                 bytes_yielded = 0
+                skip_rem = skip_head
                 dl_iter = telethon_bot.iter_download(
                     doc,
-                    offset=start,
+                    offset=aligned_start,
                     limit=num_chunks,
                     chunk_size=CHUNK_SIZE,
                     request_size=CHUNK_SIZE,
@@ -688,6 +701,12 @@ class HealthHandler(BaseHTTPRequestHandler):
                         break
                     if not chunk:
                         continue
+                    if skip_rem > 0:
+                        if len(chunk) <= skip_rem:
+                            skip_rem -= len(chunk)
+                            continue
+                        chunk = chunk[skip_rem:]
+                        skip_rem = 0
                     needed = content_length - bytes_yielded
                     if needed <= 0:
                         break

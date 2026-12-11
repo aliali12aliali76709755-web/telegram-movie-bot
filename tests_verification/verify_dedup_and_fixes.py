@@ -191,6 +191,17 @@ class TestDedupAndFixes(unittest.TestCase):
             main.cap_streaming_range("bytes=0-", 0, 800_000_000, is_download=True),
             800_000_000,
         )
+        # Fast-tail moov bypass (<= 16MB from EOF) serves cleanly to EOF without chopping moov atom
+        self.assertEqual(
+            main.cap_streaming_range("bytes=821264384-", 821_264_384, 828_702_478, is_download=False),
+            828_702_478,
+        )
+        # Chunk offset alignment guarantees every Telegram getFile read stays inside a 1MB boundary
+        aligned, skip = main.align_telegram_chunk_offset(821_264_384, 262_144)
+        self.assertEqual(aligned % 262_144, 0)
+        self.assertEqual(aligned + skip, 821_264_384)
+        self.assertLess(skip, 262_144)
+        self.assertEqual((aligned % 1_048_576) + 262_144 <= 1_048_576, True)
 
     def test_normalize_media_doc_separates_mixed_ar_en_title(self):
         norm = database._normalize_media_doc({
